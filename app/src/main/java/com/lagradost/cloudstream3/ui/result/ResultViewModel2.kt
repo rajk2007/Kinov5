@@ -374,62 +374,72 @@ fun LoadResponse.getId(): Int {
 }
 
 /**
- * V39: KDesa sends no cast and no trailers. Its detail payload url is
- * "movie|954|Title" / "tv|70036|Title", so the TMDB id and type can be
- * parsed directly, and TMDB's append_to_response returns cast + trailer
- * in ONE request. Enriching here lights up the existing cast row (V33)
- * and the existing trailer flow with zero provider changes.
+ * V41: KDesa (an external plugin) sends no cast and no trailers, and its
+ * loadResponse.url is a normal CloudStream HTTP url — there is no TMDB id
+ * embedded to parse. So we look the title up on TMDB by name + media type
+ * (derived from TvType), take the first matching result, and only then fetch
+ * cast + videos. This is what actually lights up the existing cast row (V33)
+ * and the trailer play button (V39) — the V39 url-parse approach never fired
+ * because the assumed "movie|id|Title" url format does not exist.
  */
-private fun parseKdesaTmdbPayload(url: String?): Pair<String, Int>? {
-    // only match the provider's own payload format, never foreign urls
-    val parts = url?.split("|") ?: return null
-    val type = when (parts.firstOrNull()?.lowercase()) {
-        "movie" -> "movie"
-        "tv" -> "tv"
-        else -> return null
-    }
-    val id = parts.getOrNull(1)?.toIntOrNull() ?: return null
-    return type to id
+private fun tmdbMediaTypeFor(type: com.lagradost.cloudstream3.TvType?): String? = when (type) {
+    com.lagradost.cloudstream3.TvType.Movie,
+    com.lagradost.cloudstream3.TvType.AnimeMovie -> "movie"
+    com.lagradost.cloudstream3.TvType.TvSeries,
+    com.lagradost.cloudstream3.TvType.Anime,
+    com.lagradost.cloudstream3.TvType.OVA,
+    com.lagradost.cloudstream3.TvType.Cartoon,
+    com.lagradost.cloudstream3.TvType.Documentary,
+    com.lagradost.cloudstream3.TvType.AsianDrama,
+    com.lagradost.cloudstream3.TvType.Others -> "tv"
+    else -> null
 }
 
 suspend fun enrichKdesaFromTmdb(loadResponse: LoadResponse): LoadResponse {
-    if (loadResponse.actors.isNullOrEmpty() || loadResponse.trailers.isEmpty()) {
-        val payload = parseKdesaTmdbPayload(loadResponse.url) ?: return loadResponse
-        runCatching {
-            val (type, tmdbId) = payload
-            val api = TMDBApi.create()
-            val enrichment = api.getDetailsEnrichment(
-                type = type,
-                id = tmdbId,
-                apiKey = TMDBApi.API_KEY
-            )
+    if (!loadResponse.actors.isNullOrEmpty() && loadResponse.trailers.isNotEmpty()) return loadResponse
+    val name = loadResponse.name.takeIf { it.isNotBlank() } ?: return loadResponse
+    val mediaType = tmdbMediaTypeFor(loadResponse.type) ?: return loadResponse
+    runCatching {
+        val api = TMDBApi.create()
+        // 1) search by name, then take the first result whose media_type matches
+        val search = api.searchMulti(apiKey = TMDBApi.API_KEY, query = name)
+        val match = search.results.firstOrNull { result ->
+            (result.media_type?.equals(mediaType, true) == true) &&
+                (result.id != null)
+        } ?: return@runCatching
 
-            if (loadResponse.actors.isNullOrEmpty()) {
-                val cast = enrichment.credits?.cast.orEmpty()
-                    .filter { !it.name.isNullOrBlank() }
-                    .take(20)
-                    .mapNotNull { member ->
-                        com.lagradost.cloudstream3.ActorData(
-                            actor = com.lagradost.cloudstream3.Actor(
-                                name = member.name!!,
-                                image = member.profile_path?.let { TMDBApi.IMAGE_BASE_URL + it },
-                            ),
-                            roleString = member.character?.takeIf { it.isNotBlank() },
-                        )
-                    }
-                if (cast.isNotEmpty()) loadResponse.actors = cast
-            }
+        // 2) one details call with append_to_response=credits,videos
+        val enrichment = api.getDetailsEnrichment(
+            type = mediaType,
+            id = match.id,
+            apiKey = TMDBApi.API_KEY
+        )
 
-            if (loadResponse.trailers.isEmpty()) {
-                enrichment.videos?.results.orEmpty()
-                    .filter { it.site.equals("YouTube", true) && it.type.equals("Trailer", true) && !it.key.isNullOrBlank() }
-                    .take(2)
-                    .forEach { video ->
-                        loadResponse.addTrailer(
-                            trailerUrl = "https://www.youtube.com/watch?v=${video.key}",
-                        )
-                    }
-            }
+        if (loadResponse.actors.isNullOrEmpty()) {
+            val cast = enrichment.credits?.cast.orEmpty()
+                .filter { !it.name.isNullOrBlank() }
+                .take(20)
+                .mapNotNull { member ->
+                    com.lagradost.cloudstream3.ActorData(
+                        actor = com.lagradost.cloudstream3.Actor(
+                            name = member.name!!,
+                            image = member.profile_path?.let { TMDBApi.IMAGE_BASE_URL + it },
+                        ),
+                        roleString = member.character?.takeIf { it.isNotBlank() },
+                    )
+                }
+            if (cast.isNotEmpty()) loadResponse.actors = cast
+        }
+
+        if (loadResponse.trailers.isEmpty()) {
+            enrichment.videos?.results.orEmpty()
+                .filter { it.site.equals("YouTube", true) && it.type.equals("Trailer", true) && !it.key.isNullOrBlank() }
+                .take(2)
+                .forEach { video ->
+                    loadResponse.addTrailer(
+                        trailerUrl = "https://www.youtube.com/watch?v=${video.key}",
+                    )
+                }
         }
     }
     return loadResponse

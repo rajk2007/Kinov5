@@ -181,21 +181,17 @@ class GeneratorPlayer : FullScreenPlayer() {
     private fun filterKdesaSourceLinks(
         links: List<Pair<ExtractorLink?, ExtractorUri?>>
     ): List<Pair<ExtractorLink?, ExtractorUri?>> {
-        // V39: mirrors (atlas/vexon/bigbang/vela/...) all normalize to "Original",
-        // which flooded the audio sheet with identical rows. When Orion dub links
-        // exist they are the only meaningful language switch — show them alone
-        // (V37 behavior the user asked to restore). Without Orion, keep every
-        // non-torrent link so playback still works.
-        val nonTorrent = links.filter { (link, _) ->
+        // V41: keep ALL non-torrent sources. Hiding mirrors when Orion exists
+        // broke content whose only working mirror was a non-Orion one (some
+        // movies/anime/series have no Orion dub at all). The audio labels in
+        // the sheet make each option clear, so nothing needs to be filtered
+        // out by provider name.
+        return links.filter { (link, _) ->
             link == null || (
                 link.type != com.lagradost.cloudstream3.utils.ExtractorLinkType.TORRENT &&
                     link.type != com.lagradost.cloudstream3.utils.ExtractorLinkType.MAGNET
                 )
         }
-        val orionLinks = nonTorrent.filter { (link, _) ->
-            link?.name?.contains("Orion", ignoreCase = true) == true
-        }
-        return if (orionLinks.isNotEmpty()) orionLinks else nonTorrent
     }
     private val nextMeta: Any? get() = viewModel.state.generatorState?.nextMeta
 

@@ -324,7 +324,7 @@ fun DownloadOptionsSheet(
             Text("Download Options", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
             IconButton(onClick = onDismiss) { Icon(Icons.Default.Close, "Close", tint = Color.White) }
         }
-        Text("Language", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
+        Text("Audio", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
         LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             items(languages) { language ->
                 val selected = language == selectedLanguage
