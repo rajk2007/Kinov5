@@ -56,6 +56,7 @@ jobs:
       - name: Generate signing keystore
         if: steps.keystore.outputs.cache-hit != 'true'
         run: |
+          mkdir -p ~/.android
           keytool -genkeypair -v \
             -keystore ~/.android/kino-ci.keystore \
             -alias kino \
