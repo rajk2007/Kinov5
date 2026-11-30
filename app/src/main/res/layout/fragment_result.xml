@@ -646,7 +646,30 @@
                     </LinearLayout>
                 </LinearLayout>
 
-                <!-- MOVIES: More Like This -->
+                <!-- V43: cast moved directly under the description above -->
+
+                <!-- SERIES: tabs + season pills + episodes -->
+                <com.google.android.material.tabs.TabLayout
+                    android:id="@+id/result_tabs"
+                    android:layout_width="match_parent"
+                    android:layout_height="48dp"
+                    android:layout_marginTop="10dp"
+                    android:background="@android:color/transparent"
+                    android:visibility="gone"
+                    app:tabIndicatorColor="#E50914"
+                    app:tabIndicatorFullWidth="false"
+                    app:tabIndicatorHeight="3dp"
+                    app:tabMaxWidth="0dp"
+                    app:tabMinWidth="0dp"
+                    app:tabMode="scrollable"
+                    app:tabPaddingEnd="24dp"
+                    app:tabPaddingStart="0dp"
+                    app:tabRippleColor="@android:color/transparent"
+                    app:tabTextAppearance="@style/ResultTabText"
+                    app:tabTextColor="#A1A1AA" />
+
+                <!-- V44: More Like This sits BELOW the tabs — showing it used
+                     to push the tab row downward mid-screen -->
                 <LinearLayout
                     android:id="@+id/result_mlt_section"
                     android:layout_width="match_parent"
@@ -678,28 +701,6 @@
                         app:layoutManager="androidx.recyclerview.widget.LinearLayoutManager"
                         tools:listitem="@layout/search_result_grid" />
                 </LinearLayout>
-
-                <!-- V43: cast moved directly under the description above -->
-
-                <!-- SERIES: tabs + season pills + episodes -->
-                <com.google.android.material.tabs.TabLayout
-                    android:id="@+id/result_tabs"
-                    android:layout_width="match_parent"
-                    android:layout_height="48dp"
-                    android:layout_marginTop="10dp"
-                    android:background="@android:color/transparent"
-                    android:visibility="gone"
-                    app:tabIndicatorColor="#E50914"
-                    app:tabIndicatorFullWidth="false"
-                    app:tabIndicatorHeight="3dp"
-                    app:tabMaxWidth="0dp"
-                    app:tabMinWidth="0dp"
-                    app:tabMode="scrollable"
-                    app:tabPaddingEnd="24dp"
-                    app:tabPaddingStart="0dp"
-                    app:tabRippleColor="@android:color/transparent"
-                    app:tabTextAppearance="@style/ResultTabText"
-                    app:tabTextColor="#A1A1AA" />
 
                 <HorizontalScrollView
                     android:id="@+id/result_season_chips_scroll"

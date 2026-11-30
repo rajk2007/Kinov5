@@ -117,7 +117,10 @@ object VideoDownloadManager {
 
     private fun maxConcurrentConnections(context: Context): Int =
         PreferenceManager.getDefaultSharedPreferences(context)
-            ?.getInt(context.getString(R.string.download_concurrent_key), 3) ?: 3
+            // V44: 3 connections downloads slowly on KDesa's per-connection
+            // throttled CDN — 6 is the new default (the settings slider
+            // still goes up to 10 for anyone who wants more).
+            ?.getInt(context.getString(R.string.download_concurrent_key), 6) ?: 6
 
     private val _currentDownloads: MutableStateFlow<Set<Int>> = MutableStateFlow(emptySet())
     val currentDownloads: StateFlow<Set<Int>> = _currentDownloads

@@ -601,8 +601,37 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
         web.settings.mediaPlaybackRequiresUserGesture = false
         web.settings.loadWithOverviewMode = true
         web.settings.useWideViewPort = true
+        // V44: YouTube's 2026 embed policy rejects referrerless embed loads
+        // with "Error 153". Enable cookies and serve a local wrapper whose
+        // base url is youtube.com, so the iframe sends exactly the
+        // strict-origin referrer YouTube demands.
+        runCatching {
+            val cookies = android.webkit.CookieManager.getInstance()
+            cookies.setAcceptCookie(true)
+            cookies.setAcceptThirdPartyCookies(web, true)
+        }
         web.webChromeClient = android.webkit.WebChromeClient()
-        web.loadUrl("https://www.youtube.com/embed/$key?autoplay=1&playsinline=1&rel=0")
+        // V44: keep every navigation (even the error page's "Watch video on
+        // YouTube") inside the app instead of leaving to a browser
+        web.webViewClient = android.webkit.WebViewClient()
+        val html = """
+            <!DOCTYPE html><html><head>
+            <meta name="viewport" content="width=device-width, initial-scale=1">
+            <style>body{margin:0;background:#000;overflow:hidden}html,body{height:100%}iframe{position:fixed;top:0;left:0;width:100%;height:100%;border:0}</style>
+            </head><body>
+            <iframe src="https://www.youtube.com/embed/$key?autoplay=1&playsinline=1&rel=0"
+                referrerpolicy="strict-origin-when-cross-origin"
+                allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+                allowfullscreen></iframe>
+            </body></html>
+        """.trimIndent()
+        web.loadDataWithBaseURL(
+            "https://www.youtube.com/",
+            html,
+            "text/html",
+            "utf-8",
+            null
+        )
         resultBinding?.resultTrailerWebHolder?.isVisible = true
         return true
     }
