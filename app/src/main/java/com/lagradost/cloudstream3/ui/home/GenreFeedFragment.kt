@@ -52,14 +52,10 @@ import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import coil3.request.crossfade
 import com.google.android.material.bottomnavigation.BottomNavigationView
-import com.lagradost.cloudstream3.APIHolder
 import com.lagradost.cloudstream3.MainActivity
 import com.lagradost.cloudstream3.R
-import com.lagradost.cloudstream3.SearchResponse
 import com.lagradost.cloudstream3.api.MovieResult
 import com.lagradost.cloudstream3.api.TMDBApi
-import com.lagradost.cloudstream3.mvvm.Resource
-import com.lagradost.cloudstream3.ui.APIRepository
 import com.lagradost.cloudstream3.ui.result.ResultFragment
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -100,17 +96,21 @@ class GenreFeedFragment : Fragment() {
     private fun openMovie(movie: MovieResult) {
         if (!movie.providerUrl.isNullOrBlank() && !movie.providerApiName.isNullOrBlank()) {
             openDetails(movie.providerUrl!!, movie.providerApiName!!, movie.displayTitle())
-        } else {
-            lifecycleScope.launch(Dispatchers.IO) {
-                val result = findFirstProviderResult(movie.displayTitle())
-                withContext(Dispatchers.Main) {
-                    if (result != null) {
-                        openDetails(result.url, result.apiName, result.name)
-                    } else {
-                        MainActivity.nextSearchQuery = movie.displayTitle()
-                        activity?.findViewById<BottomNavigationView>(R.id.nav_view)?.selectedItemId = R.id.navigation_search
-                    }
-                }
+            return
+        }
+        // V46: the shared resolver — cached, parallel, best-name-match. The
+        // old private sequential search here was the same >5s tap problem
+        // as the home rows had.
+        KinoTapResolver.cachedResult(movie)?.let { openDetails(it.url, it.apiName, it.name); return }
+        viewLifecycleOwner.lifecycleScope.launch {
+            val best = withTimeoutOrNull(9_000L) {
+                withContext(Dispatchers.IO) { KinoTapResolver.resolve(movie) }
+            }
+            if (best != null) {
+                openDetails(best.url, best.apiName, best.name)
+            } else {
+                MainActivity.nextSearchQuery = movie.displayTitle()
+                activity?.findViewById<BottomNavigationView>(R.id.nav_view)?.selectedItemId = R.id.navigation_search
             }
         }
     }
@@ -123,29 +123,8 @@ class GenreFeedFragment : Fragment() {
         }
     }
 
-    private suspend fun findFirstProviderResult(query: String): SearchResponse? {
-        if (APIHolder.apis.isEmpty()) return null
-
-        val targetProviders = listOf("kdesa", "moviebox", "castle", "netmirror", "netflix", "pikashow")
-        val providers = APIHolder.apis.filter { api ->
-            val nameLower = api.name.lowercase()
-            val classLower = api::class.java.simpleName.lowercase()
-            targetProviders.any { nameLower.contains(it) || classLower.contains(it) }
-        }
-
-        for (api in providers) {
-            try {
-                val repo = APIRepository(api)
-                val resource = withTimeoutOrNull(4000L) { repo.search(query, page = 1) }
-                if (resource is Resource.Success) {
-                    return resource.value.items.firstOrNull()
-                }
-            } catch (e: Exception) {
-                e.printStackTrace()
-            }
-        }
-        return null
-    }
+    // V46: provider resolution moved to the shared KinoTapResolver (in
+    // KinoHomeFragment.kt) — cached, parallel, best-name-match.
 }
 
 @Composable

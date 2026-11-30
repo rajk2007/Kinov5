@@ -88,7 +88,7 @@ interface TMDBApi {
     companion object {
         const val BASE_URL = "https://api.themoviedb.org/3/"
         const val IMAGE_BASE_URL = "https://image.tmdb.org/t/p/w500"
-        const val BACKDROP_BASE_URL = "https://image.tmdb.org/t/p/w780"
+        const val BACKDROP_BASE_URL = "https://image.tmdb.org/t/p/w1280"
         const val API_KEY = "cf5a2b948bb3cbe03332dc70594b4ba7"
 
         fun create(): TMDBApi {

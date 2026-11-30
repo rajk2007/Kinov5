@@ -1,6 +1,9 @@
 package com.lagradost.cloudstream3.ui.home
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -13,6 +16,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -27,7 +31,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.PlayArrow
@@ -107,24 +110,26 @@ private fun HomeHeader(onSearchClick: () -> Unit) {
         modifier = Modifier
             .fillMaxWidth()
             .statusBarsPadding()
-            .padding(horizontal = 20.dp, vertical = 12.dp),
+            // V46: the subtitle is gone; the KINO mark and the search
+            // button shift down 2mm (~13dp) into the freed space.
+            .padding(start = 20.dp, end = 20.dp, top = 25.dp, bottom = 12.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Column {
-            Text("KINO", color = KinoRed, fontSize = 30.sp, fontWeight = FontWeight.Black)
-            Text("Your next obsession", color = Color.White.copy(alpha = .55f), fontSize = 12.sp)
-        }
+        Text("KINO", color = KinoRed, fontSize = 30.sp, fontWeight = FontWeight.Black)
         IconButton(onClick = onSearchClick) { Icon(Icons.Filled.Search, "Search", tint = Color.White) }
     }
 }
 
 /**
- * V45: the hero is a cinematic, edge-to-edge banner directly under the top
- * navigation — ~42% of the screen height, no card, no rounding, no side
- * padding, no tint over the artwork. Only a tall bottom gradient dissolves
- * the image seamlessly into Kino's black background; title, meta and a
- * compact PLAY pill sit over that fade, never over the artwork itself.
+ * V46: the hero is a true cinematic RECTANGLE — exactly 16:9, and since TMDB
+ * backdrops are themselves 16:9 the artwork is shown uncropped and pixel
+ * sharp (no upscaling, no blurred edges). The outer edges are hard and
+ * crisp: no dissolve into the page background. A compact scrim INSIDE the
+ * rectangle (ending at its bottom edge) keeps the title block readable
+ * without softening the banner's own boundary. The auto-advance indicator
+ * is a story-style segmented bar on the PLAY row that fills over the full
+ * 6s slide duration — the page dots are gone.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -132,19 +137,27 @@ private fun HeroBanner(items: List<HeroBannerItem>, onMovieClick: (MovieResult) 
     if (items.isEmpty()) return
 
     val pagerState = rememberPagerState(pageCount = { items.size })
+    // V46: one clock drives both the auto-advance and the progress bar —
+    // the bar fills linearly over 6s, flipping the page and resetting the
+    // fill. A user swipe settles first, then the fill restarts.
+    val progress = remember { Animatable(0f) }
     LaunchedEffect(items.size) {
         if (items.size > 1) {
             while (true) {
-                delay(6_000)
                 if (pagerState.isScrollInProgress) {
-                    delay(100)
+                    delay(120)
                     continue
                 }
-                pagerState.animateScrollToPage((pagerState.currentPage + 1) % items.size)
+                progress.snapTo(0f)
+                progress.animateTo(1f, tween(durationMillis = 6_000, easing = LinearEasing))
+                if (!pagerState.isScrollInProgress) {
+                    pagerState.animateScrollToPage((pagerState.currentPage + 1) % items.size)
+                }
             }
         }
     }
-    val heroHeight = (LocalConfiguration.current.screenHeightDp * 0.42f).dp
+    // V46: exactly 16:9 — a wide cinematic rectangle, never a square.
+    val heroHeight = (LocalConfiguration.current.screenWidthDp * 9f / 16f).dp
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -172,28 +185,29 @@ private fun HeroBanner(items: List<HeroBannerItem>, onMovieClick: (MovieResult) 
                         .fillMaxSize()
                         .graphicsLayer { translationX = pageOffset * 40.dp.toPx() }
                 )
-                // the artwork keeps its original colors — only this bottom
-                // gradient dissolves it into the page background
+                // V46: sharp edges — no dissolve. Only this compact scrim
+                // INSIDE the rectangle keeps the text readable; it ends at
+                // the banner's bottom edge so the boundary stays crisp.
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(heroHeight * 0.45f)
+                        .height(heroHeight * 0.38f)
                         .align(Alignment.BottomCenter)
                         .background(
                             Brush.verticalGradient(
                                 0f to Color.Transparent,
-                                0.55f to KinoBackground.copy(alpha = 0.60f),
-                                1f to KinoBackground
+                                1f to Color.Black.copy(alpha = 0.62f)
                             )
                         )
                 )
-                // content integrated over the fade, at the very bottom
+                // content integrated over the scrim, at the very bottom
                 Column(
                     modifier = Modifier
                         .align(Alignment.BottomStart)
-                        .padding(start = 20.dp, bottom = 18.dp)
+                        .fillMaxWidth()
+                        .padding(start = 20.dp, end = 20.dp, bottom = 18.dp)
                 ) {
-                    Text(item.title, color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Black)
+                    Text(item.title, color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Black)
                     val meta = listOfNotNull(item.year, item.rating?.let { "★ $it" }).joinToString("  ·  ")
                     if (meta.isNotBlank()) {
                         Text(
@@ -205,36 +219,57 @@ private fun HeroBanner(items: List<HeroBannerItem>, onMovieClick: (MovieResult) 
                     }
                     Row(
                         modifier = Modifier
-                            .padding(top = 12.dp)
-                            .clip(RoundedCornerShape(22.dp))
-                            .background(Color.Black.copy(alpha = 0.55f))
-                            .border(1.dp, Color.White.copy(alpha = 0.65f), RoundedCornerShape(22.dp))
-                            .clickable { onMovieClick(item.movie) }
-                            .padding(horizontal = 22.dp, vertical = 9.dp),
+                            .fillMaxWidth()
+                            .padding(top = 12.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(Icons.Filled.PlayArrow, null, tint = KinoRed, modifier = Modifier.size(18.dp))
-                        Text("  PLAY", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(22.dp))
+                                .background(Color.Black.copy(alpha = 0.55f))
+                                .border(1.dp, Color.White.copy(alpha = 0.65f), RoundedCornerShape(22.dp))
+                                .clickable { onMovieClick(item.movie) }
+                                .padding(horizontal = 22.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Filled.PlayArrow, null, tint = KinoRed, modifier = Modifier.size(18.dp))
+                            Text("  PLAY", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                        }
+                        if (items.size > 1) {
+                            // V46: story-style auto-advance indicator on the
+                            // PLAY row — replaces the old page dots.
+                            Row(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(start = 12.dp),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                repeat(items.size) { index ->
+                                    val fraction = when {
+                                        index < pagerState.currentPage -> 1f
+                                        index > pagerState.currentPage -> 0f
+                                        else -> progress.value
+                                    }
+                                    Box(
+                                        Modifier
+                                            .weight(1f)
+                                            .height(3.dp)
+                                            .clip(RoundedCornerShape(2.dp))
+                                            .background(Color.White.copy(alpha = 0.22f))
+                                    ) {
+                                        Box(
+                                            Modifier
+                                                .fillMaxHeight()
+                                                .fillMaxWidth(fraction)
+                                                .background(KinoRed)
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
-            }
-        }
-
-        Row(
-            Modifier
-                .align(Alignment.BottomEnd)
-                .padding(end = 20.dp, bottom = 18.dp),
-            horizontalArrangement = Arrangement.Center
-        ) {
-            repeat(items.size) { index ->
-                val color = if (pagerState.currentPage == index) KinoRed else Color.White.copy(alpha = .33f)
-                Box(
-                    Modifier
-                        .padding(horizontal = 4.dp)
-                        .clip(CircleShape)
-                        .background(color)
-                        .size(8.dp)
-                )
             }
         }
     }

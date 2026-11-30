@@ -98,6 +98,8 @@ class KinoHomeViewModel : ViewModel() {
             _networkState.value = NetworkState.Online
             _isLoading.value = false
             launch { refreshDataInBackground() }
+            // V46: warm the tap resolver so hero posters open instantly
+            launch { runCatching { KinoTapResolver.prefetchAll(cachedHeroSnapshot.orEmpty().map { it.movie }) } }
             return@launch
         }
         try {
@@ -110,6 +112,8 @@ class KinoHomeViewModel : ViewModel() {
             cacheTimestamp = System.currentTimeMillis()
             Log.d("KINO_HOME", "Loaded home feed (${rows.size} rows)")
             _networkState.value = NetworkState.Online
+            // V46: warm the tap resolver so hero posters open instantly
+            launch { runCatching { KinoTapResolver.prefetchAll(heroItems.map { it.movie }) } }
         } catch (error: Exception) {
             _error.value = error.message ?: "Unable to load content"
             _networkState.value = if (isNetworkAvailable()) NetworkState.Slow else NetworkState.Offline
@@ -129,6 +133,8 @@ class KinoHomeViewModel : ViewModel() {
                 _heroBannerItems.value = heroItems
                 _networkState.value = NetworkState.Online
                 Log.d("KINO_HOME", "Background home refresh complete")
+                // V46: warm the tap resolver for the refreshed hero
+                launch { runCatching { KinoTapResolver.prefetchAll(heroItems.map { it.movie }) } }
             }
         } catch (error: Exception) {
             Log.d("KINO_HOME", "Background home refresh failed: ${error.message}")

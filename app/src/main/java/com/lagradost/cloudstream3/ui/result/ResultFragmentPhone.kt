@@ -591,6 +591,15 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
 
     // V43: play a YouTube trailer IN-APP over the poster area (ExoPlayer
     // cannot stream youtube.com/watch pages).
+    // V46: ONLY the trailer. 2026 YouTube serves "Error 153 — video player
+    // configuration error" to embeds loaded from a mobile-app WebView, which
+    // it detects from the "; wv)" token in the User-Agent — referrer fixes
+    // alone do not beat it (V44 proved that). So: strip the token, then load
+    // the IFrame-API player in a local wrapper (no page chrome at all — no
+    // logo bar, no comments, no recommendations). If the player still fails
+    // (or never becomes ready within 10s), fall back to YouTube's own mobile
+    // watch page — the one path proven to play on this device — and strip
+    // ITS page chrome with injected CSS so only the player remains.
     private fun showTrailerEmbed(url: String): Boolean {
         val key = Regex("""(?:v=|youtu\.be/|embed/)([\w-]{11})""").find(url)
             ?.groupValues?.getOrNull(1) ?: return false
@@ -601,16 +610,47 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
         web.settings.mediaPlaybackRequiresUserGesture = false
         web.settings.loadWithOverviewMode = true
         web.settings.useWideViewPort = true
+        // V46: drop the app-WebView fingerprint so YouTube serves a normal
+        // embed player instead of Error 153.
+        web.settings.userAgentString = (web.settings.userAgentString ?: "")
+            .replace("; wv)", ")")
         runCatching {
             val cookies = android.webkit.CookieManager.getInstance()
             cookies.setAcceptCookie(true)
             cookies.setAcceptThirdPartyCookies(web, true)
         }
         web.webChromeClient = android.webkit.WebChromeClient()
-        // V45: the embed player is dead on this device (Error 153 survives
-        // every embed workaround) — load YouTube's own mobile watch page
-        // instead. It is not an embed and plays in the WebView. Block every
-        // non-http(s) link so YouTube cannot bounce the user out of the app.
+        // bridge: player failures (or the API never loading) surface here and
+        // flip to the watch page. The guard makes the flip happen only once.
+        val bridge = object {
+            var fellBack = false
+
+            @android.webkit.JavascriptInterface
+            fun onEmbedFailed() {
+                android.os.Handler(android.os.Looper.getMainLooper()).post {
+                    if (!fellBack) {
+                        fellBack = true
+                        web.loadUrl("https://m.youtube.com/watch?v=$key")
+                    }
+                }
+            }
+        }
+        web.addJavascriptInterface(bridge, "KinoTrailer")
+        // Block every non-http(s) link so YouTube cannot bounce the user out
+        // of the app; on the watch-page fallback also hide YouTube's own page
+        // chrome (best-effort: a missed selector only leaves an element
+        // visible — it can never break the player itself).
+        val stripWatchPageChrome = """
+            (function(){
+                try{
+                    var css='header,#header,#appbar-guide-menu,#appbar,#comments,#comments-teaser,ytm-comments,ytm-comments-entry-point-header-renderer,ytm-comment-section-renderer,ytm-related-chips-slot-renderer,ytm-item-section-renderer,ytm-pivot-bar-renderer,#related,footer{display:none !important}';
+                    var st=document.createElement('style');st.textContent=css;document.documentElement.appendChild(st);
+                    document.body.style.background='#000';
+                    var lock=function(){try{document.body.style.overflow='hidden';window.scrollTo(0,0);}catch(e){}};
+                    lock();setInterval(lock,1200);
+                }catch(e){}
+            })()
+        """.trimIndent()
         web.webViewClient = object : android.webkit.WebViewClient() {
             override fun shouldOverrideUrlLoading(
                 view: android.webkit.WebView?,
@@ -619,12 +659,53 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
                 val scheme = request?.url?.scheme?.lowercase()
                 return scheme != "http" && scheme != "https"
             }
+
+            override fun onPageFinished(view: android.webkit.WebView?, pageUrl: String?) {
+                super.onPageFinished(view, pageUrl)
+                if (pageUrl?.contains("watch") == true) {
+                    view?.evaluateJavascript(stripWatchPageChrome, null)
+                }
+            }
         }
-        web.loadUrl("https://m.youtube.com/watch?v=$key")
+        // the embed host page: ONLY the IFrame player, nothing else — no logo
+        // bar, no ads column, no comment box, no recommendations.
+        val html = """
+            <!DOCTYPE html><html><head>
+            <meta name="viewport" content="width=device-width, initial-scale=1">
+            <meta name="referrer" content="strict-origin-when-cross-origin">
+            <style>body{margin:0;background:#000;overflow:hidden}html,body{height:100%}#player{position:fixed;top:0;left:0;width:100%;height:100%}</style>
+            </head><body>
+            <div id="player"></div>
+            <script src="https://www.youtube.com/iframe_api"></script>
+            <script>
+            var failed=false,ready=false;
+            function bail(){ if(failed||ready){return} failed=true; try{KinoTrailer.onEmbedFailed()}catch(e){} }
+            function onYouTubeIframeAPIReady(){
+              try{
+                new YT.Player('player',{
+                  videoId:'$key',
+                  playerVars:{'autoplay':1,'playsinline':1,'rel':0,'modestbranding':1,'iv_load_policy':3,'fs':0,'enablejsapi':1},
+                  events:{
+                    onReady:function(){ ready=true; },
+                    onError:function(e){ bail() }
+                  }
+                });
+              }catch(e){ bail() }
+            }
+            setTimeout(function(){ bail() },10000);
+            </script>
+            </body></html>
+        """.trimIndent()
+        web.loadDataWithBaseURL(
+            "https://www.youtube.com/",
+            html,
+            "text/html",
+            "utf-8",
+            null
+        )
         resultBinding?.resultTrailerWebHolder?.isVisible = true
         return true
     }
-
     // V42: YouTube trailer links come from the raw fallback (the bundled
     // NewPipe extractor is broken); they cannot play in-app.
     private fun isYouTubeUrl(url: String): Boolean {
