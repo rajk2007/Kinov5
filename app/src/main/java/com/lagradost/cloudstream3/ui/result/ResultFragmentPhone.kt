@@ -589,8 +589,8 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
         }
     }
 
-    // V43: play a YouTube trailer IN-APP with the official embed, over the
-    // poster area (ExoPlayer cannot stream youtube.com/watch pages).
+    // V43: play a YouTube trailer IN-APP over the poster area (ExoPlayer
+    // cannot stream youtube.com/watch pages).
     private fun showTrailerEmbed(url: String): Boolean {
         val key = Regex("""(?:v=|youtu\.be/|embed/)([\w-]{11})""").find(url)
             ?.groupValues?.getOrNull(1) ?: return false
@@ -601,37 +601,26 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
         web.settings.mediaPlaybackRequiresUserGesture = false
         web.settings.loadWithOverviewMode = true
         web.settings.useWideViewPort = true
-        // V44: YouTube's 2026 embed policy rejects referrerless embed loads
-        // with "Error 153". Enable cookies and serve a local wrapper whose
-        // base url is youtube.com, so the iframe sends exactly the
-        // strict-origin referrer YouTube demands.
         runCatching {
             val cookies = android.webkit.CookieManager.getInstance()
             cookies.setAcceptCookie(true)
             cookies.setAcceptThirdPartyCookies(web, true)
         }
         web.webChromeClient = android.webkit.WebChromeClient()
-        // V44: keep every navigation (even the error page's "Watch video on
-        // YouTube") inside the app instead of leaving to a browser
-        web.webViewClient = android.webkit.WebViewClient()
-        val html = """
-            <!DOCTYPE html><html><head>
-            <meta name="viewport" content="width=device-width, initial-scale=1">
-            <style>body{margin:0;background:#000;overflow:hidden}html,body{height:100%}iframe{position:fixed;top:0;left:0;width:100%;height:100%;border:0}</style>
-            </head><body>
-            <iframe src="https://www.youtube.com/embed/$key?autoplay=1&playsinline=1&rel=0"
-                referrerpolicy="strict-origin-when-cross-origin"
-                allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
-                allowfullscreen></iframe>
-            </body></html>
-        """.trimIndent()
-        web.loadDataWithBaseURL(
-            "https://www.youtube.com/",
-            html,
-            "text/html",
-            "utf-8",
-            null
-        )
+        // V45: the embed player is dead on this device (Error 153 survives
+        // every embed workaround) — load YouTube's own mobile watch page
+        // instead. It is not an embed and plays in the WebView. Block every
+        // non-http(s) link so YouTube cannot bounce the user out of the app.
+        web.webViewClient = object : android.webkit.WebViewClient() {
+            override fun shouldOverrideUrlLoading(
+                view: android.webkit.WebView?,
+                request: android.webkit.WebResourceRequest?
+            ): Boolean {
+                val scheme = request?.url?.scheme?.lowercase()
+                return scheme != "http" && scheme != "https"
+            }
+        }
+        web.loadUrl("https://m.youtube.com/watch?v=$key")
         resultBinding?.resultTrailerWebHolder?.isVisible = true
         return true
     }

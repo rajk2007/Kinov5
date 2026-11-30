@@ -39,13 +39,30 @@ interface TMDBApi {
     @GET("trending/tv/week")
     suspend fun getTrendingTv(@Query("api_key") apiKey: String): TMDBResponse
 
+    // V45: home discovery feed
+    @GET("trending/all/day")
+    suspend fun getTrendingAllDay(@Query("api_key") apiKey: String): TMDBResponse
+
+    @GET("trending/all/week")
+    suspend fun getTrendingAllWeek(@Query("api_key") apiKey: String): TMDBResponse
+
+    /** V45: recommendations for a watched title (type is "movie" or "tv"). */
+    @GET("{type}/{id}/recommendations")
+    suspend fun getRecommendations(
+        @Path(value = "type", encoded = true) type: String,
+        @Path(value = "id", encoded = true) id: Int,
+        @Query("api_key") apiKey: String
+    ): TMDBResponse
+
     @GET("discover/movie")
     suspend fun discoverMovie(
         @Query("api_key") apiKey: String,
         @Query("with_genres") withGenres: String? = null,
         @Query("with_original_language") withOriginalLanguage: String? = null,
         @Query("sort_by") sortBy: String? = null,
-        @Query("vote_count.gte") voteCountGte: Int? = null
+        @Query("vote_count.gte") voteCountGte: Int? = null,
+        @Query("vote_average.gte") voteAverageGte: Double? = null,
+        @Query("primary_release_date.lte") primaryReleaseDateLte: String? = null
     ): TMDBResponse
 
     /** V39: cast + trailer for the details screen (KDesa sends neither). */
@@ -62,12 +79,16 @@ interface TMDBApi {
         @Query("api_key") apiKey: String,
         @Query("with_genres") withGenres: String? = null,
         @Query("with_original_language") withOriginalLanguage: String? = null,
-        @Query("sort_by") sortBy: String? = null
+        @Query("sort_by") sortBy: String? = null,
+        @Query("vote_count.gte") voteCountGte: Int? = null,
+        @Query("vote_average.gte") voteAverageGte: Double? = null,
+        @Query("first_air_date.lte") firstAirDateLte: String? = null
     ): TMDBResponse
 
     companion object {
         const val BASE_URL = "https://api.themoviedb.org/3/"
         const val IMAGE_BASE_URL = "https://image.tmdb.org/t/p/w500"
+        const val BACKDROP_BASE_URL = "https://image.tmdb.org/t/p/w780"
         const val API_KEY = "cf5a2b948bb3cbe03332dc70594b4ba7"
 
         fun create(): TMDBApi {

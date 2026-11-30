@@ -1,272 +1,348 @@
 package com.lagradost.cloudstream3.ui.home
 
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.pager.HorizontalPager
-import androidx.compose.foundation.pager.rememberPagerState
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.remember
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import androidx.lifecycle.viewmodel.compose.viewModel
-import coil3.compose.AsyncImage
-import coil3.request.ImageRequest
-import coil3.request.crossfade
+import android.content.Context
+import android.net.ConnectivityManager
+import android.util.Log
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.lagradost.cloudstream3.CloudStreamApp
 import com.lagradost.cloudstream3.api.MovieResult
-import com.lagradost.cloudstream3.ui.search.KinoSearchResult
-import kotlinx.coroutines.delay
+import com.lagradost.cloudstream3.api.TMDBApi
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
-private val KinoBackground = Color(0xFF08090C)
-private val KinoSurface = Color(0xFF14161C)
-private val KinoRed = Color(0xFFE50914)
-
-@Composable
-fun KinoHomeScreen(
-    viewModel: KinoHomeViewModel = viewModel(),
-    onMovieClick: (MovieResult) -> Unit = {},
-    onLiveClick: (KinoSearchResult) -> Unit = {},
-    onSearchClick: () -> Unit = {}
-) {
-    val rows by viewModel.homeRows.collectAsState()
-    val heroItems by viewModel.heroBannerItems.collectAsState()
-    val loading by viewModel.isLoading.collectAsState()
-    val networkState by viewModel.networkState.collectAsState()
-
-    Surface(color = KinoBackground, modifier = Modifier.fillMaxSize()) {
-        if (loading && rows.isEmpty()) {
-            LoadingHome()
-        } else {
-            LazyColumn(contentPadding = PaddingValues(bottom = 96.dp)) {
-                item { HomeHeader(onSearchClick) }
-                if (heroItems.isNotEmpty()) item { HeroBanner(heroItems, onMovieClick) }
-                if (networkState != KinoHomeViewModel.NetworkState.Online && !loading) {
-                    item { NetworkHint(networkState) }
-                }
-                itemsIndexed(rows, key = { index, row -> "${index}:${row.sectionType.name}:${row.title}" }) { _, row ->
-                    if (row.sectionType in setOf(
-                            HomeSectionType.TOP_NETFLIX_SERIES,
-                            HomeSectionType.TOP_PRIME_MOVIES,
-                            HomeSectionType.TOP_PRIME_SERIES
-                        )) {
-                        Top10Section(row, onMovieClick)
-                    } else {
-                        MovieSection(row, onMovieClick)
-                    }
-                }
-            }
-        }
-    }
+/** V45: the home feed is a content-discovery feed — semantic sections, not provider rows. */
+enum class HomeSectionType {
+    TRENDING_NOW, LATEST_RELEASES, TOP10_TODAY, KINO_RECOMMENDS, GENRE_PICKS,
+    ANIME_SPOTLIGHT, BINGE_SERIES, HIDDEN_GEMS, MINDBENDING, K_DRAMA,
+    INDIAN, SOUTH_INDIAN, BENGALI, CRIME_MYSTERY, ACTION, BECAUSE_YOU_WATCHED
 }
 
-@Composable
-private fun HomeHeader(onSearchClick: () -> Unit) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .statusBarsPadding()
-            .padding(horizontal = 20.dp, vertical = 12.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Column {
-            Text("KINO", color = KinoRed, fontSize = 30.sp, fontWeight = FontWeight.Black)
-            Text("Your next obsession", color = Color.White.copy(alpha = .55f), fontSize = 12.sp)
-        }
-        IconButton(onClick = onSearchClick) { Icon(Icons.Filled.Search, "Search", tint = Color.White) }
+data class HomeRow(
+    val title: String,
+    val items: List<MovieResult>,
+    val sectionType: HomeSectionType,
+    val isPersonalized: Boolean = false
+)
+
+data class HeroBannerItem(
+    val movie: MovieResult,
+    val backdropUrl: String?,
+    val title: String,
+    val year: String?,
+    val rating: String?,
+    val genre: String?
+)
+
+/** V45: Genre Picks cards open a curated feed for that genre. */
+data class GenrePick(val id: Int, val name: String)
+
+val KinoGenrePicks = listOf(
+    GenrePick(28, "Action"),
+    GenrePick(35, "Comedy"),
+    GenrePick(10749, "Romance"),
+    GenrePick(53, "Thriller"),
+    GenrePick(27, "Horror"),
+)
+
+class KinoHomeViewModel : ViewModel() {
+    enum class NetworkState { Loading, Online, Slow, Offline }
+
+    private val _homeRows = MutableStateFlow<List<HomeRow>>(emptyList())
+    val homeRows: StateFlow<List<HomeRow>> = _homeRows.asStateFlow()
+    private val _heroBannerItems = MutableStateFlow<List<HeroBannerItem>>(emptyList())
+    val heroBannerItems: StateFlow<List<HeroBannerItem>> = _heroBannerItems.asStateFlow()
+    private val _isLoading = MutableStateFlow(true)
+    val isLoading: StateFlow<Boolean> = _isLoading.asStateFlow()
+    private val _error = MutableStateFlow<String?>(null)
+    val error: StateFlow<String?> = _error.asStateFlow()
+    private val _networkState = MutableStateFlow(NetworkState.Loading)
+    val networkState: StateFlow<NetworkState> = _networkState.asStateFlow()
+    private var loadJob: Job? = null
+
+    private val api = TMDBApi.create()
+
+    init {
+        loadJob = loadData()
     }
-}
 
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
-private fun HeroBanner(items: List<HeroBannerItem>, onMovieClick: (MovieResult) -> Unit) {
-    if (items.isEmpty()) return
-
-    val pagerState = rememberPagerState(pageCount = { items.size })
-    LaunchedEffect(items.size) {
-        if (items.size > 1) {
-            while (true) {
-                delay(5_000)
-                if (pagerState.isScrollInProgress) {
-                    delay(100)
-                    continue
-                }
-                pagerState.animateScrollToPage((pagerState.currentPage + 1) % items.size)
-            }
+    fun retry() {
+        if (loadJob?.isActive == true) {
+            Log.d("KINO_HOME", "Ignoring retry while home is already loading")
+            return
         }
+        loadJob = loadData()
     }
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 8.dp)
-            .height(420.dp)
-    ) {
-        HorizontalPager(
-            state = pagerState,
-            modifier = Modifier.fillMaxSize()
-        ) { page ->
-            val item = items[page % items.size]
-            val pageOffset = (pagerState.currentPage - page) + pagerState.currentPageOffsetFraction
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .clip(RoundedCornerShape(12.dp))
-                    .clickable { onMovieClick(item.movie) }
-            ) {
-                AsyncImage(
-                    model = ImageRequest.Builder(LocalContext.current)
-                        .data(item.backdropUrl ?: item.movie.poster_path ?: "")
-                        .crossfade(150)
-                        .build(),
-                    contentDescription = item.title,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize().graphicsLayer { translationX = pageOffset * 40.dp.toPx() }
-                )
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(60.dp)
-                        .align(Alignment.BottomCenter)
-                        .background(
-                            Brush.verticalGradient(
-                                colors = listOf(Color.Transparent, Color(0xFF080808))
-                            )
-                        )
-                )
-            }
-        }
 
-        Row(
-            Modifier
-                .align(Alignment.BottomCenter)
-                .padding(bottom = 12.dp),
-            horizontalArrangement = Arrangement.Center
+    private fun loadData() = viewModelScope.launch(Dispatchers.IO) {
+        _isLoading.value = true
+        _error.value = null
+        _networkState.value = NetworkState.Loading
+        val cachedRowsSnapshot = cachedRows
+        val cachedHeroSnapshot = cachedHeroItems
+        if (cachedRowsSnapshot != null &&
+            System.currentTimeMillis() - cacheTimestamp < CACHE_DURATION
         ) {
-            repeat(items.size) { index ->
-                val color = if (pagerState.currentPage == index) KinoRed else Color.White.copy(alpha = .33f)
-                Box(
-                    Modifier
-                        .padding(horizontal = 4.dp)
-                        .clip(CircleShape)
-                        .background(color)
-                        .size(8.dp)
-                )
+            Log.d("KINO_HOME", "Using cached home data (${cachedRowsSnapshot.size} rows)")
+            _homeRows.value = cachedRowsSnapshot
+            _heroBannerItems.value = cachedHeroSnapshot.orEmpty()
+            _networkState.value = NetworkState.Online
+            _isLoading.value = false
+            launch { refreshDataInBackground() }
+            return@launch
+        }
+        try {
+            val (rows, heroItems) = fetchHomeData()
+            if (rows.isEmpty()) throw IllegalStateException("No home content available")
+            _homeRows.value = rows
+            _heroBannerItems.value = heroItems
+            cachedRows = rows
+            cachedHeroItems = heroItems
+            cacheTimestamp = System.currentTimeMillis()
+            Log.d("KINO_HOME", "Loaded home feed (${rows.size} rows)")
+            _networkState.value = NetworkState.Online
+        } catch (error: Exception) {
+            _error.value = error.message ?: "Unable to load content"
+            _networkState.value = if (isNetworkAvailable()) NetworkState.Slow else NetworkState.Offline
+        } finally {
+            _isLoading.value = false
+        }
+    }
+
+    private suspend fun refreshDataInBackground() {
+        try {
+            val (rows, heroItems) = fetchHomeData()
+            if (rows.isNotEmpty()) {
+                cachedRows = rows
+                cachedHeroItems = heroItems
+                cacheTimestamp = System.currentTimeMillis()
+                _homeRows.value = rows
+                _heroBannerItems.value = heroItems
+                _networkState.value = NetworkState.Online
+                Log.d("KINO_HOME", "Background home refresh complete")
+            }
+        } catch (error: Exception) {
+            Log.d("KINO_HOME", "Background home refresh failed: ${error.message}")
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // TMDB helpers
+    // ------------------------------------------------------------------
+
+    /** TMDB returns relative image paths ("/abc.jpg") — the UI needs full urls. */
+    private fun MovieResult.withFullImages() = copy(
+        poster_path = poster_path?.let { TMDBApi.IMAGE_BASE_URL + it },
+        backdrop_path = backdrop_path?.let { TMDBApi.BACKDROP_BASE_URL + it }
+    )
+
+    private fun List<MovieResult>.visualsOnly() =
+        filter { it.media_type == null || it.media_type == "movie" || it.media_type == "tv" }
+            .map { it.withFullImages() }
+
+    private fun today(): String = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+
+    private suspend fun trendingAllDay(): List<MovieResult> =
+        api.getTrendingAllDay(TMDBApi.API_KEY).results.visualsOnly()
+
+    private suspend fun trendingAllWeek(): List<MovieResult> =
+        api.getTrendingAllWeek(TMDBApi.API_KEY).results.visualsOnly()
+
+    private suspend fun discoverMovies(
+        genres: String? = null,
+        language: String? = null,
+        sortBy: String = "popularity.desc",
+        voteCountGte: Int? = null,
+        voteAverageGte: Double? = null,
+        releaseDateLte: String? = null
+    ): List<MovieResult> = api.discoverMovie(
+        TMDBApi.API_KEY,
+        withGenres = genres,
+        withOriginalLanguage = language,
+        sortBy = sortBy,
+        voteCountGte = voteCountGte,
+        voteAverageGte = voteAverageGte,
+        primaryReleaseDateLte = releaseDateLte
+    ).results.visualsOnly()
+
+    private suspend fun discoverShows(
+        genres: String? = null,
+        language: String? = null,
+        sortBy: String = "popularity.desc",
+        voteCountGte: Int? = null,
+        voteAverageGte: Double? = null,
+        airDateLte: String? = null
+    ): List<MovieResult> = api.discoverTv(
+        TMDBApi.API_KEY,
+        withGenres = genres,
+        withOriginalLanguage = language,
+        sortBy = sortBy,
+        voteCountGte = voteCountGte,
+        voteAverageGte = voteAverageGte,
+        firstAirDateLte = airDateLte
+    ).results.visualsOnly()
+
+    /** Most recently watched titles on this device — the personalization signal. */
+    private suspend fun recentWatchedTitles(): List<String> = try {
+        HomeViewModel.getResumeWatching().orEmpty()
+            .mapNotNull { it.name?.trim() }
+            .filter { it.isNotBlank() }
+            .distinct()
+    } catch (e: Exception) {
+        Log.d("KINO_HOME", "Reading watch history failed: ${e.message}")
+        emptyList()
+    }
+
+    /** TMDB recommendations for a title the user watched. */
+    private suspend fun recommendationsFor(title: String): List<MovieResult> {
+        val match = api.searchMulti(TMDBApi.API_KEY, title).results
+            .firstOrNull { it.media_type == "movie" || it.media_type == "tv" }
+            ?: return emptyList()
+        return api.getRecommendations(
+            match.media_type!!,
+            match.id,
+            TMDBApi.API_KEY
+        ).results.visualsOnly()
+    }
+
+    /** Round-robin merge so multi-language/multi-type rows stay varied. */
+    private fun <T> interleave(vararg lists: List<T>): List<T> {
+        val merged = ArrayList<T>()
+        val longest = lists.maxOfOrNull { it.size } ?: 0
+        for (index in 0 until longest) {
+            lists.forEach { list -> list.getOrNull(index)?.let { merged.add(it) } }
+        }
+        return merged
+    }
+
+    // ------------------------------------------------------------------
+    // Section recipes
+    // ------------------------------------------------------------------
+
+    private suspend fun fetchHomeData(): Pair<List<HomeRow>, List<HeroBannerItem>> = coroutineScope {
+        // every section is independent — one failure must not break the feed
+        val heroDeferred = async { runCatching { trendingAllDay() }.getOrDefault(emptyList()) }
+        val trendingDeferred = async { runCatching { trendingAllWeek() }.getOrDefault(emptyList()) }
+        val dayDeferred = async { runCatching { trendingAllDay() }.getOrDefault(emptyList()) }
+        val latestMoviesDeferred = async {
+            runCatching {
+                discoverMovies(sortBy = "primary_release_date.desc", voteCountGte = 100, releaseDateLte = today())
+            }.getOrDefault(emptyList())
+        }
+        val latestShowsDeferred = async {
+            runCatching {
+                discoverShows(sortBy = "first_air_date.desc", voteCountGte = 100, airDateLte = today())
+            }.getOrDefault(emptyList())
+        }
+        val animeDeferred = async { runCatching { discoverShows(genres = "16", language = "ja") }.getOrDefault(emptyList()) }
+        val bingeDeferred = async { runCatching { discoverShows(sortBy = "vote_average.desc", voteCountGte = 1000) }.getOrDefault(emptyList()) }
+        val gemsDeferred = async {
+            runCatching { discoverMovies(sortBy = "popularity.asc", voteCountGte = 300, voteAverageGte = 7.0) }.getOrDefault(emptyList())
+        }
+        val mindDeferred = async { runCatching { discoverMovies(genres = "878,9648", voteCountGte = 100) }.getOrDefault(emptyList()) }
+        val kdramaDeferred = async { runCatching { discoverShows(genres = "18", language = "ko") }.getOrDefault(emptyList()) }
+        val indianDeferred = async { runCatching { discoverMovies(language = "hi") }.getOrDefault(emptyList()) }
+        val tamilDeferred = async { runCatching { discoverMovies(language = "ta") }.getOrDefault(emptyList()) }
+        val teluguDeferred = async { runCatching { discoverMovies(language = "te") }.getOrDefault(emptyList()) }
+        val malayalamDeferred = async { runCatching { discoverMovies(language = "ml") }.getOrDefault(emptyList()) }
+        val bengaliDeferred = async { runCatching { discoverMovies(language = "bn") }.getOrDefault(emptyList()) }
+        val crimeDeferred = async { runCatching { discoverMovies(genres = "80,9648", voteCountGte = 100) }.getOrDefault(emptyList()) }
+        val actionDeferred = async { runCatching { discoverMovies(genres = "28") }.getOrDefault(emptyList()) }
+        val watchedDeferred = async { runCatching { recentWatchedTitles() }.getOrDefault(emptyList()) }
+
+        // await everything before building rows (buildList is not a suspend lambda)
+        val heroItems = heroDeferred.await()
+        val trending = trendingDeferred.await()
+        val todayTop = dayDeferred.await()
+        val latestMovies = latestMoviesDeferred.await()
+        val latestShows = latestShowsDeferred.await()
+        val anime = animeDeferred.await()
+        val binge = bingeDeferred.await()
+        val gems = gemsDeferred.await()
+        val mind = mindDeferred.await()
+        val kdrama = kdramaDeferred.await()
+        val indian = indianDeferred.await()
+        val tamil = tamilDeferred.await()
+        val telugu = teluguDeferred.await()
+        val malayalam = malayalamDeferred.await()
+        val bengali = bengaliDeferred.await()
+        val crime = crimeDeferred.await()
+        val action = actionDeferred.await()
+        val watchedNames = watchedDeferred.await()
+
+        val recommends = if (watchedNames.isNotEmpty()) {
+            runCatching { recommendationsFor(watchedNames.first()) }.getOrDefault(emptyList())
+        } else emptyList()
+        val secondWatchedName = watchedNames.getOrNull(1)
+        val becauseItems = if (secondWatchedName != null) {
+            runCatching { recommendationsFor(secondWatchedName) }.getOrDefault(emptyList())
+        } else emptyList()
+
+        val rows = buildList {
+            fun row(title: String, type: HomeSectionType, items: List<MovieResult>, personalized: Boolean = false) {
+                if (items.isNotEmpty()) add(HomeRow(title, items, type, personalized))
+            }
+            row("Trending Now", HomeSectionType.TRENDING_NOW, trending)
+            row("Latest Releases", HomeSectionType.LATEST_RELEASES, interleave(latestMovies, latestShows))
+            row("Top 10 Today", HomeSectionType.TOP10_TODAY, todayTop.take(10))
+            row(
+                "Kino Recommends", HomeSectionType.KINO_RECOMMENDS,
+                if (recommends.isNotEmpty()) recommends else trending.drop(1).ifEmpty { trending },
+                personalized = recommends.isNotEmpty()
+            )
+            // Genre Picks are cards, not posters — the items come from KinoGenrePicks
+            if (KinoGenrePicks.isNotEmpty()) add(HomeRow("Genre Picks", emptyList(), HomeSectionType.GENRE_PICKS))
+            row("Anime Spotlight", HomeSectionType.ANIME_SPOTLIGHT, anime)
+            row("Binge-Worthy Series", HomeSectionType.BINGE_SERIES, binge)
+            row("Hidden Gems", HomeSectionType.HIDDEN_GEMS, gems)
+            row("Mind-Bending Stories", HomeSectionType.MINDBENDING, mind)
+            row("K-Drama Favorites", HomeSectionType.K_DRAMA, kdrama)
+            row("Indian Cinema", HomeSectionType.INDIAN, indian)
+            row("South Indian Hits", HomeSectionType.SOUTH_INDIAN, interleave(tamil, telugu, malayalam))
+            row("Bengali Spotlight", HomeSectionType.BENGALI, bengali)
+            row("Crime & Mystery", HomeSectionType.CRIME_MYSTERY, crime)
+            row("Action & Adrenaline", HomeSectionType.ACTION, action)
+            if (becauseItems.isNotEmpty()) {
+                add(HomeRow("Because You Watched $secondWatchedName", becauseItems, HomeSectionType.BECAUSE_YOU_WATCHED, true))
             }
         }
+        rows to prepareHeroBanner(heroItems)
     }
-}
 
-@Composable
-private fun MovieSection(row: HomeRow, onMovieClick: (MovieResult) -> Unit) {
-    SectionShell(row) {
-        LazyRow(contentPadding = PaddingValues(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            items(row.items, key = { "${it.providerApiName}:${it.providerUrl ?: it.id}" }) { movie -> MovieCard(movie, onMovieClick) }
+    private fun prepareHeroBanner(content: List<MovieResult>): List<HeroBannerItem> =
+        content.filter { !it.backdrop_path.isNullOrBlank() }.take(5).map { movie ->
+            HeroBannerItem(
+                movie = movie,
+                backdropUrl = movie.backdrop_path,
+                title = movie.displayTitle(),
+                year = (movie.release_date ?: movie.first_air_date)?.take(4),
+                rating = movie.vote_average?.let { String.format(Locale.US, "%.1f", it) },
+                genre = null
+            )
         }
+
+    private fun isNetworkAvailable(): Boolean {
+        val context = CloudStreamApp.context ?: return false
+        val manager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
+        return manager.activeNetwork?.let { manager.getNetworkCapabilities(it) != null } == true
     }
-}
 
-@Composable
-private fun Top10Section(row: HomeRow, onMovieClick: (MovieResult) -> Unit) {
-    SectionShell(row) {
-        LazyRow(contentPadding = PaddingValues(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(row.items.take(10), key = { "top:${it.providerApiName}:${it.providerUrl ?: it.id}" }) { movie ->
-                Row(verticalAlignment = Alignment.Bottom, modifier = Modifier.width(142.dp)) {
-                    Text((row.items.indexOf(movie) + 1).toString(), color = Color.White.copy(alpha = .9f), fontSize = 58.sp, fontWeight = FontWeight.Black, modifier = Modifier.offset(x = 4.dp, y = 6.dp))
-                    MovieCard(movie, onMovieClick, Modifier.width(104.dp))
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun SectionShell(row: HomeRow, content: @Composable () -> Unit) {
-    Column(modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp)) {
-        Row(modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(row.title, color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Bold)
-            if (row.isPersonalized) {
-                Text("  FOR YOU", color = KinoRed, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-            }
-        }
-        content()
-    }
-}
-
-@Composable
-private fun MovieCard(movie: MovieResult, onClick: (MovieResult) -> Unit, modifier: Modifier = Modifier) {
-    val view = LocalView.current
-    val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
-    val scale by animateFloatAsState(if (pressed) .94f else 1f, label = "cardScale")
-    Column(modifier = modifier.width(112.dp).scale(scale).clickable(interactionSource = interaction, indication = null) {
-        view.performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP)
-        onClick(movie)
-    }) {
-        AsyncImage(
-            model = ImageRequest.Builder(LocalContext.current).data(movie.poster_path).crossfade(150).build(),
-            contentDescription = movie.displayTitle(),
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxWidth().height(164.dp).clip(RoundedCornerShape(10.dp)).background(KinoSurface)
-        )
-        Text(movie.displayTitle(), color = Color.White.copy(alpha = .9f), fontSize = 12.sp, maxLines = 2, modifier = Modifier.padding(top = 6.dp, start = 2.dp))
-    }
-}
-
-@Composable
-private fun NetworkHint(state: KinoHomeViewModel.NetworkState) {
-    val text = if (state == KinoHomeViewModel.NetworkState.Offline) "Offline mode · Showing what is cached" else "Connection is slow · Showing available releases"
-    Text(text, color = Color.White.copy(alpha = .6f), fontSize = 12.sp, modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp))
-}
-
-@Composable
-private fun LoadingHome() {
-    Column(modifier = Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
-        CircularProgressIndicator(color = KinoRed)
-        Spacer(Modifier.height(14.dp))
-        Text("Curating your home", color = Color.White.copy(alpha = .7f))
+    private companion object {
+        const val CACHE_DURATION = 30 * 60 * 1000L
+        @Volatile
+        var cachedRows: List<HomeRow>? = null
+        @Volatile
+        var cachedHeroItems: List<HeroBannerItem>? = null
+        @Volatile
+        var cacheTimestamp: Long = 0L
     }
 }

@@ -5,28 +5,26 @@ import android.net.ConnectivityManager
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.lagradost.cloudstream3.APIHolder
 import com.lagradost.cloudstream3.CloudStreamApp
-import com.lagradost.cloudstream3.HomePageList
-import com.lagradost.cloudstream3.MainAPI
-import com.lagradost.cloudstream3.SearchResponse
-import com.lagradost.cloudstream3.TvType
 import com.lagradost.cloudstream3.api.MovieResult
-import com.lagradost.cloudstream3.mvvm.Resource
-import com.lagradost.cloudstream3.ui.APIRepository
+import com.lagradost.cloudstream3.api.TMDBApi
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
-/** Presentation categories are intentionally independent of provider row names. */
+/** V45: the home feed is a content-discovery feed — semantic sections, not provider rows. */
 enum class HomeSectionType {
-    NEW_NETFLIX, LATEST_HOTSTAR, TOP_NETFLIX_SERIES, TOP_PRIME_MOVIES, TOP_PRIME_SERIES,
-    K_DRAMAS, KOREAN, COMEDY_MOVIES, SCI_FI_FILMS, HORROR_FILMS, CROWD_PLEASERS,
-    US_TV_SHOWS, HOTSTAR_SPECIALS, PRIME_ORIGINALS, HORROR_STORIES
+    TRENDING_NOW, LATEST_RELEASES, TOP10_TODAY, KINO_RECOMMENDS, GENRE_PICKS,
+    ANIME_SPOTLIGHT, BINGE_SERIES, HIDDEN_GEMS, MINDBENDING, K_DRAMA,
+    INDIAN, SOUTH_INDIAN, BENGALI, CRIME_MYSTERY, ACTION, BECAUSE_YOU_WATCHED
 }
 
 data class HomeRow(
@@ -45,6 +43,17 @@ data class HeroBannerItem(
     val genre: String?
 )
 
+/** V45: Genre Picks cards open a curated feed for that genre. */
+data class GenrePick(val id: Int, val name: String)
+
+val KinoGenrePicks = listOf(
+    GenrePick(28, "Action"),
+    GenrePick(35, "Comedy"),
+    GenrePick(10749, "Romance"),
+    GenrePick(53, "Thriller"),
+    GenrePick(27, "Horror"),
+)
+
 class KinoHomeViewModel : ViewModel() {
     enum class NetworkState { Loading, Online, Slow, Offline }
 
@@ -60,6 +69,8 @@ class KinoHomeViewModel : ViewModel() {
     val networkState: StateFlow<NetworkState> = _networkState.asStateFlow()
     private var loadJob: Job? = null
 
+    private val api = TMDBApi.create()
+
     init {
         loadJob = loadData()
     }
@@ -71,10 +82,6 @@ class KinoHomeViewModel : ViewModel() {
         }
         loadJob = loadData()
     }
-
-    private fun isKdesa(api: MainAPI): Boolean =
-        api.name.contains("Kdesa", ignoreCase = true) ||
-            api.name.contains("K Desa", ignoreCase = true)
 
     private fun loadData() = viewModelScope.launch(Dispatchers.IO) {
         _isLoading.value = true
@@ -95,12 +102,13 @@ class KinoHomeViewModel : ViewModel() {
         }
         try {
             val (rows, heroItems) = fetchHomeData()
+            if (rows.isEmpty()) throw IllegalStateException("No home content available")
             _homeRows.value = rows
             _heroBannerItems.value = heroItems
             cachedRows = rows
             cachedHeroItems = heroItems
             cacheTimestamp = System.currentTimeMillis()
-            Log.d("KINO_HOME", "Saved home cache (${rows.size} rows)")
+            Log.d("KINO_HOME", "Loaded home feed (${rows.size} rows)")
             _networkState.value = NetworkState.Online
         } catch (error: Exception) {
             _error.value = error.message ?: "Unable to load content"
@@ -113,98 +121,211 @@ class KinoHomeViewModel : ViewModel() {
     private suspend fun refreshDataInBackground() {
         try {
             val (rows, heroItems) = fetchHomeData()
-            cachedRows = rows
-            cachedHeroItems = heroItems
-            cacheTimestamp = System.currentTimeMillis()
-            _homeRows.value = rows
-            _heroBannerItems.value = heroItems
-            _networkState.value = NetworkState.Online
-            Log.d("KINO_HOME", "Background home refresh complete")
+            if (rows.isNotEmpty()) {
+                cachedRows = rows
+                cachedHeroItems = heroItems
+                cacheTimestamp = System.currentTimeMillis()
+                _homeRows.value = rows
+                _heroBannerItems.value = heroItems
+                _networkState.value = NetworkState.Online
+                Log.d("KINO_HOME", "Background home refresh complete")
+            }
         } catch (error: Exception) {
             Log.d("KINO_HOME", "Background home refresh failed: ${error.message}")
         }
     }
 
-    private suspend fun fetchHomeData(): Pair<List<HomeRow>, List<HeroBannerItem>> {
-        var kdesaApi: MainAPI? = APIHolder.apis.firstOrNull(::isKdesa)
-        var attempts = 0
-        while (kdesaApi == null && attempts < PROVIDER_LOOKUP_ATTEMPTS) {
-            delay(500)
-            attempts++
-            kdesaApi = APIHolder.apis.firstOrNull(::isKdesa)
-        }
+    // ------------------------------------------------------------------
+    // TMDB helpers
+    // ------------------------------------------------------------------
 
-        Log.d("KINO_HOME", "Kdesa API: ${kdesaApi?.name ?: "NOT FOUND"}")
-        if (kdesaApi == null) throw IllegalStateException("Kdesa provider not loaded.")
-
-        val sections = fetchProviderSections(kdesaApi)
-        val rows = buildHomeRowsFromKdesa(sections)
-        val allItems = rows.flatMap { it.items }.distinctBy { itemKey(it) }
-        Log.d("KINO_HOME", "Kdesa sections: ${sections.keys}; items: ${allItems.size}")
-        if (allItems.isEmpty()) throw IllegalStateException("No content available from Kdesa")
-        return rows to prepareHeroBanner(allItems)
-    }
-
-    private suspend fun fetchProviderSections(api: MainAPI): Map<String, List<MovieResult>> {
-        val sections = linkedMapOf<String, List<MovieResult>>()
-        try {
-            when (val response = APIRepository(api).getMainPage(page = 1)) {
-                is Resource.Success -> response.value.orEmpty().flatMap { it?.items.orEmpty() }
-                    .forEach { page: HomePageList ->
-                        val items = page.list.map { it.toMovieResult(api) }
-                        sections[page.name] = items.distinctBy(::itemKey)
-                        Log.d("KINO_HOME", "Kdesa section '${page.name}': ${items.size} items")
-                    }
-                else -> Log.e("KINO_HOME", "Kdesa homepage request failed")
-            }
-        } catch (error: Exception) {
-            Log.e("KINO_HOME", "Kdesa homepage exception: ${error.message}", error)
-        }
-        return sections
-    }
-
-    private fun SearchResponse.toMovieResult(api: MainAPI) = MovieResult(
-        id = id ?: url.hashCode(),
-        title = name,
-        poster_path = posterUrl,
-        backdrop_path = posterUrl,
-        providerUrl = url,
-        providerApiName = apiName.ifBlank { api.name },
-        media_type = if (type == TvType.TvSeries) "tv" else "movie",
-        vote_average = score?.toDouble()
+    /** TMDB returns relative image paths ("/abc.jpg") — the UI needs full urls. */
+    private fun MovieResult.withFullImages() = copy(
+        poster_path = poster_path?.let { TMDBApi.IMAGE_BASE_URL + it },
+        backdrop_path = backdrop_path?.let { TMDBApi.BACKDROP_BASE_URL + it }
     )
 
-    private fun itemKey(item: MovieResult): String =
-        "${item.providerApiName}:${item.providerUrl ?: item.id}"
+    private fun List<MovieResult>.visualsOnly() =
+        filter { it.media_type == null || it.media_type == "movie" || it.media_type == "tv" }
+            .map { it.withFullImages() }
 
-    private fun buildHomeRowsFromKdesa(
-        sections: Map<String, List<MovieResult>>
-    ): List<HomeRow> {
-        val (live, normal) = sections.entries.partition { it.key.contains("live", ignoreCase = true) }
-        return (normal + live).map { (name, items) ->
-            val lower = name.lowercase()
-            val type = when {
-                "trending" in lower || "popular" in lower -> HomeSectionType.CROWD_PLEASERS
-                "netflix" in lower || "new" in lower || "latest" in lower -> HomeSectionType.NEW_NETFLIX
-                "prime" in lower -> HomeSectionType.TOP_PRIME_MOVIES
-                "korean" in lower || "k-drama" in lower -> HomeSectionType.KOREAN
-                "comedy" in lower -> HomeSectionType.COMEDY_MOVIES
-                "sci-fi" in lower || "science fiction" in lower -> HomeSectionType.SCI_FI_FILMS
-                "horror" in lower -> HomeSectionType.HORROR_FILMS
-                else -> HomeSectionType.CROWD_PLEASERS
-            }
-            HomeRow(name, items, type)
+    private fun today(): String = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+
+    private suspend fun trendingAllDay(): List<MovieResult> =
+        api.getTrendingAllDay(TMDBApi.API_KEY).results.visualsOnly()
+
+    private suspend fun trendingAllWeek(): List<MovieResult> =
+        api.getTrendingAllWeek(TMDBApi.API_KEY).results.visualsOnly()
+
+    private suspend fun discoverMovies(
+        genres: String? = null,
+        language: String? = null,
+        sortBy: String = "popularity.desc",
+        voteCountGte: Int? = null,
+        voteAverageGte: Double? = null,
+        releaseDateLte: String? = null
+    ): List<MovieResult> = api.discoverMovie(
+        TMDBApi.API_KEY,
+        withGenres = genres,
+        withOriginalLanguage = language,
+        sortBy = sortBy,
+        voteCountGte = voteCountGte,
+        voteAverageGte = voteAverageGte,
+        primaryReleaseDateLte = releaseDateLte
+    ).results.visualsOnly()
+
+    private suspend fun discoverShows(
+        genres: String? = null,
+        language: String? = null,
+        sortBy: String = "popularity.desc",
+        voteCountGte: Int? = null,
+        voteAverageGte: Double? = null,
+        airDateLte: String? = null
+    ): List<MovieResult> = api.discoverTv(
+        TMDBApi.API_KEY,
+        withGenres = genres,
+        withOriginalLanguage = language,
+        sortBy = sortBy,
+        voteCountGte = voteCountGte,
+        voteAverageGte = voteAverageGte,
+        firstAirDateLte = airDateLte
+    ).results.visualsOnly()
+
+    /** Most recently watched titles on this device — the personalization signal. */
+    private suspend fun recentWatchedTitles(): List<String> = try {
+        HomeViewModel.getResumeWatching().orEmpty()
+            .mapNotNull { it.name?.trim() }
+            .filter { it.isNotBlank() }
+            .distinct()
+    } catch (e: Exception) {
+        Log.d("KINO_HOME", "Reading watch history failed: ${e.message}")
+        emptyList()
+    }
+
+    /** TMDB recommendations for a title the user watched. */
+    private suspend fun recommendationsFor(title: String): List<MovieResult> {
+        val match = api.searchMulti(TMDBApi.API_KEY, title).results
+            .firstOrNull { it.media_type == "movie" || it.media_type == "tv" }
+            ?: return emptyList()
+        return api.getRecommendations(
+            match.media_type!!,
+            match.id,
+            TMDBApi.API_KEY
+        ).results.visualsOnly()
+    }
+
+    /** Round-robin merge so multi-language/multi-type rows stay varied. */
+    private fun <T> interleave(vararg lists: List<T>): List<T> {
+        val merged = ArrayList<T>()
+        val longest = lists.maxOfOrNull { it.size } ?: 0
+        for (index in 0 until longest) {
+            lists.forEach { list -> list.getOrNull(index)?.let { merged.add(it) } }
         }
+        return merged
+    }
+
+    // ------------------------------------------------------------------
+    // Section recipes
+    // ------------------------------------------------------------------
+
+    private suspend fun fetchHomeData(): Pair<List<HomeRow>, List<HeroBannerItem>> = coroutineScope {
+        // every section is independent — one failure must not break the feed
+        val heroDeferred = async { runCatching { trendingAllDay() }.getOrDefault(emptyList()) }
+        val trendingDeferred = async { runCatching { trendingAllWeek() }.getOrDefault(emptyList()) }
+        val dayDeferred = async { runCatching { trendingAllDay() }.getOrDefault(emptyList()) }
+        val latestMoviesDeferred = async {
+            runCatching {
+                discoverMovies(sortBy = "primary_release_date.desc", voteCountGte = 100, releaseDateLte = today())
+            }.getOrDefault(emptyList())
+        }
+        val latestShowsDeferred = async {
+            runCatching {
+                discoverShows(sortBy = "first_air_date.desc", voteCountGte = 100, airDateLte = today())
+            }.getOrDefault(emptyList())
+        }
+        val animeDeferred = async { runCatching { discoverShows(genres = "16", language = "ja") }.getOrDefault(emptyList()) }
+        val bingeDeferred = async { runCatching { discoverShows(sortBy = "vote_average.desc", voteCountGte = 1000) }.getOrDefault(emptyList()) }
+        val gemsDeferred = async {
+            runCatching { discoverMovies(sortBy = "popularity.asc", voteCountGte = 300, voteAverageGte = 7.0) }.getOrDefault(emptyList())
+        }
+        val mindDeferred = async { runCatching { discoverMovies(genres = "878,9648", voteCountGte = 100) }.getOrDefault(emptyList()) }
+        val kdramaDeferred = async { runCatching { discoverShows(genres = "18", language = "ko") }.getOrDefault(emptyList()) }
+        val indianDeferred = async { runCatching { discoverMovies(language = "hi") }.getOrDefault(emptyList()) }
+        val tamilDeferred = async { runCatching { discoverMovies(language = "ta") }.getOrDefault(emptyList()) }
+        val teluguDeferred = async { runCatching { discoverMovies(language = "te") }.getOrDefault(emptyList()) }
+        val malayalamDeferred = async { runCatching { discoverMovies(language = "ml") }.getOrDefault(emptyList()) }
+        val bengaliDeferred = async { runCatching { discoverMovies(language = "bn") }.getOrDefault(emptyList()) }
+        val crimeDeferred = async { runCatching { discoverMovies(genres = "80,9648", voteCountGte = 100) }.getOrDefault(emptyList()) }
+        val actionDeferred = async { runCatching { discoverMovies(genres = "28") }.getOrDefault(emptyList()) }
+        val watchedDeferred = async { runCatching { recentWatchedTitles() }.getOrDefault(emptyList()) }
+
+        // await everything before building rows (buildList is not a suspend lambda)
+        val heroItems = heroDeferred.await()
+        val trending = trendingDeferred.await()
+        val todayTop = dayDeferred.await()
+        val latestMovies = latestMoviesDeferred.await()
+        val latestShows = latestShowsDeferred.await()
+        val anime = animeDeferred.await()
+        val binge = bingeDeferred.await()
+        val gems = gemsDeferred.await()
+        val mind = mindDeferred.await()
+        val kdrama = kdramaDeferred.await()
+        val indian = indianDeferred.await()
+        val tamil = tamilDeferred.await()
+        val telugu = teluguDeferred.await()
+        val malayalam = malayalamDeferred.await()
+        val bengali = bengaliDeferred.await()
+        val crime = crimeDeferred.await()
+        val action = actionDeferred.await()
+        val watchedNames = watchedDeferred.await()
+
+        val recommends = if (watchedNames.isNotEmpty()) {
+            runCatching { recommendationsFor(watchedNames.first()) }.getOrDefault(emptyList())
+        } else emptyList()
+        val secondWatchedName = watchedNames.getOrNull(1)
+        val becauseItems = if (secondWatchedName != null) {
+            runCatching { recommendationsFor(secondWatchedName) }.getOrDefault(emptyList())
+        } else emptyList()
+
+        val rows = buildList {
+            fun row(title: String, type: HomeSectionType, items: List<MovieResult>, personalized: Boolean = false) {
+                if (items.isNotEmpty()) add(HomeRow(title, items, type, personalized))
+            }
+            row("Trending Now", HomeSectionType.TRENDING_NOW, trending)
+            row("Latest Releases", HomeSectionType.LATEST_RELEASES, interleave(latestMovies, latestShows))
+            row("Top 10 Today", HomeSectionType.TOP10_TODAY, todayTop.take(10))
+            row(
+                "Kino Recommends", HomeSectionType.KINO_RECOMMENDS,
+                if (recommends.isNotEmpty()) recommends else trending.drop(1).ifEmpty { trending },
+                personalized = recommends.isNotEmpty()
+            )
+            // Genre Picks are cards, not posters — the items come from KinoGenrePicks
+            if (KinoGenrePicks.isNotEmpty()) add(HomeRow("Genre Picks", emptyList(), HomeSectionType.GENRE_PICKS))
+            row("Anime Spotlight", HomeSectionType.ANIME_SPOTLIGHT, anime)
+            row("Binge-Worthy Series", HomeSectionType.BINGE_SERIES, binge)
+            row("Hidden Gems", HomeSectionType.HIDDEN_GEMS, gems)
+            row("Mind-Bending Stories", HomeSectionType.MINDBENDING, mind)
+            row("K-Drama Favorites", HomeSectionType.K_DRAMA, kdrama)
+            row("Indian Cinema", HomeSectionType.INDIAN, indian)
+            row("South Indian Hits", HomeSectionType.SOUTH_INDIAN, interleave(tamil, telugu, malayalam))
+            row("Bengali Spotlight", HomeSectionType.BENGALI, bengali)
+            row("Crime & Mystery", HomeSectionType.CRIME_MYSTERY, crime)
+            row("Action & Adrenaline", HomeSectionType.ACTION, action)
+            if (becauseItems.isNotEmpty()) {
+                add(HomeRow("Because You Watched $secondWatchedName", becauseItems, HomeSectionType.BECAUSE_YOU_WATCHED, true))
+            }
+        }
+        rows to prepareHeroBanner(heroItems)
     }
 
     private fun prepareHeroBanner(content: List<MovieResult>): List<HeroBannerItem> =
-        content.take(6).map { movie ->
+        content.filter { !it.backdrop_path.isNullOrBlank() }.take(5).map { movie ->
             HeroBannerItem(
                 movie = movie,
-                backdropUrl = movie.backdrop_path ?: movie.poster_path,
+                backdropUrl = movie.backdrop_path,
                 title = movie.displayTitle(),
-                year = movie.release_date?.take(4) ?: movie.first_air_date?.take(4),
-                rating = movie.vote_average?.toString(),
+                year = (movie.release_date ?: movie.first_air_date)?.take(4),
+                rating = movie.vote_average?.let { String.format(Locale.US, "%.1f", it) },
                 genre = null
             )
         }
@@ -223,6 +344,5 @@ class KinoHomeViewModel : ViewModel() {
         var cachedHeroItems: List<HeroBannerItem>? = null
         @Volatile
         var cacheTimestamp: Long = 0L
-        const val PROVIDER_LOOKUP_ATTEMPTS = 30
     }
 }

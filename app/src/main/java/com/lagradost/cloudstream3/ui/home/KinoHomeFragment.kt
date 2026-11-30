@@ -17,7 +17,6 @@ import com.lagradost.cloudstream3.SearchResponse
 import com.lagradost.cloudstream3.mvvm.Resource
 import com.lagradost.cloudstream3.ui.APIRepository
 import com.lagradost.cloudstream3.ui.result.ResultFragment
-import com.lagradost.cloudstream3.ui.search.KinoSearchResult
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -62,17 +61,12 @@ class KinoHomeFragment : Fragment() {
                             }
                         }
                     },
-                    onLiveClick = { liveEvent ->
-                        // Open Cricify details page directly
-                        lifecycleScope.launch(Dispatchers.Main) {
-                            val bundle = ResultFragment.newInstance(
-                                url = liveEvent.url,
-                                apiName = liveEvent.apiName,
-                                name = liveEvent.name
-                            )
-                            val navController = Navigation.findNavController(requireActivity(), R.id.nav_host_fragment)
-                            navController.navigate(R.id.navigation_results_phone, bundle)
-                        }
+                    onGenreClick = { genre ->
+                        val bundle = Bundle()
+                        bundle.putInt("genreId", genre.id)
+                        bundle.putString("genreName", genre.name)
+                        val navController = Navigation.findNavController(requireActivity(), R.id.nav_host_fragment)
+                        navController.navigate(R.id.navigation_genre_feed, bundle)
                     },
                     onSearchClick = {
                         activity?.findViewById<BottomNavigationView>(R.id.nav_view)?.selectedItemId = R.id.navigation_search
@@ -85,7 +79,7 @@ class KinoHomeFragment : Fragment() {
     private suspend fun findFirstProviderResult(query: String): SearchResponse? {
         if (APIHolder.apis.isEmpty()) return null
 
-        val targetProviders = listOf("moviebox", "castle", "netmirror", "netflix", "pikashow")
+        val targetProviders = listOf("kdesa", "moviebox", "castle", "netmirror", "netflix", "pikashow")
         val providers = APIHolder.apis.filter { api ->
             val nameLower = api.name.lowercase()
             val classLower = api::class.java.simpleName.lowercase()
