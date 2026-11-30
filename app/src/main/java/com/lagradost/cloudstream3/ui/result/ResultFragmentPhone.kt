@@ -591,15 +591,16 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
 
     // V43: play a YouTube trailer IN-APP over the poster area (ExoPlayer
     // cannot stream youtube.com/watch pages).
-    // V46: ONLY the trailer. 2026 YouTube serves "Error 153 — video player
-    // configuration error" to embeds loaded from a mobile-app WebView, which
-    // it detects from the "; wv)" token in the User-Agent — referrer fixes
-    // alone do not beat it (V44 proved that). So: strip the token, then load
-    // the IFrame-API player in a local wrapper (no page chrome at all — no
-    // logo bar, no comments, no recommendations). If the player still fails
-    // (or never becomes ready within 10s), fall back to YouTube's own mobile
-    // watch page — the one path proven to play on this device — and strip
-    // ITS page chrome with injected CSS so only the player remains.
+    // V47: the V46 fallback had a blind spot. Once the IFrame player reported
+    // READY, bail() refused to fire — so when YouTube THEN rendered "This
+    // video is unavailable / Error code: 152-4 / Watch video on YouTube"
+    // inside the iframe (without an onError event), the user stayed stuck on
+    // that error page. Fix: the ready flag now only cancels the 10s
+    // never-loaded timeout, and a same-origin probe scans the embed iframe's
+    // rendered text for YouTube's error wording at any time — ready or not —
+    // and flips to the stripped mobile watch page. If THAT page also shows
+    // an error, a second probe restores the poster and the play button so
+    // the app can never get stuck on an error screen.
     private fun showTrailerEmbed(url: String): Boolean {
         val key = Regex("""(?:v=|youtu\.be/|embed/)([\w-]{11})""").find(url)
             ?.groupValues?.getOrNull(1) ?: return false
@@ -620,10 +621,11 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
             cookies.setAcceptThirdPartyCookies(web, true)
         }
         web.webChromeClient = android.webkit.WebChromeClient()
-        // bridge: player failures (or the API never loading) surface here and
-        // flip to the watch page. The guard makes the flip happen only once.
+        // bridge: any embed failure flips to the watch page (once). If the
+        // watch page ALSO fails, the poster and the play button come back.
         val bridge = object {
             var fellBack = false
+            var restored = false
 
             @android.webkit.JavascriptInterface
             fun onEmbedFailed() {
@@ -634,12 +636,34 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
                     }
                 }
             }
+
+            @android.webkit.JavascriptInterface
+            fun onWatchPageFailed() {
+                android.os.Handler(android.os.Looper.getMainLooper()).post {
+                    if (fellBack && !restored) {
+                        restored = true
+                        web.stopLoading()
+                        web.isVisible = false
+                        resultBinding?.resultTrailerWebHolder?.isVisible = false
+                        resultBinding?.apply {
+                            // put the poster back, like a failed trailer
+                            // load in loadTrailer()
+                            resultPosterBackgroundHolder.apply {
+                                clearAnimation()
+                                alpha = 1.0f
+                            }
+                            resultSmallscreenHolder.isVisible = true
+                            resultTrailerPlay.isVisible = currentTrailers.isNotEmpty()
+                        }
+                    }
+                }
+            }
         }
         web.addJavascriptInterface(bridge, "KinoTrailer")
         // Block every non-http(s) link so YouTube cannot bounce the user out
         // of the app; on the watch-page fallback also hide YouTube's own page
-        // chrome (best-effort: a missed selector only leaves an element
-        // visible — it can never break the player itself).
+        // chrome AND probe for its error page (best-effort: a missed selector
+        // only leaves an element visible — it can never break the player).
         val stripWatchPageChrome = """
             (function(){
                 try{
@@ -648,6 +672,15 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
                     document.body.style.background='#000';
                     var lock=function(){try{document.body.style.overflow='hidden';window.scrollTo(0,0);}catch(e){}};
                     lock();setInterval(lock,1200);
+                    var probe=function(){
+                        try{
+                            var t=((document.body&&document.body.innerText)||'');
+                            if(/this video is unavailable|error code/i.test(t)){
+                                try{KinoTrailer.onWatchPageFailed()}catch(e){}
+                            }
+                        }catch(e){}
+                    };
+                    probe();setInterval(probe,1500);
                 }catch(e){}
             })()
         """.trimIndent()
@@ -679,7 +712,7 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
             <script src="https://www.youtube.com/iframe_api"></script>
             <script>
             var failed=false,ready=false;
-            function bail(){ if(failed||ready){return} failed=true; try{KinoTrailer.onEmbedFailed()}catch(e){} }
+            function bail(){ if(failed){return} failed=true; try{KinoTrailer.onEmbedFailed()}catch(e){} }
             function onYouTubeIframeAPIReady(){
               try{
                 new YT.Player('player',{
@@ -692,7 +725,23 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
                 });
               }catch(e){ bail() }
             }
-            setTimeout(function(){ bail() },10000);
+            // V47: the embed iframe is same-origin (this page is served from
+            // youtube.com), so its rendered text is readable. An error page
+            // ("This video is unavailable / Error code: ... / Watch video on
+            // YouTube") can appear WITHOUT onError firing — and the old
+            // bail() was blocked once the player was ready. The probe bails
+            // at any time; only the 10s timeout respects the ready flag.
+            function checkEmbed(){
+              try{
+                var ifr=document.querySelector('#player iframe')||document.querySelector('iframe');
+                if(ifr&&ifr.contentDocument&&ifr.contentDocument.body){
+                  var t=ifr.contentDocument.body.innerText||'';
+                  if(/unavailable|error code|watch on youtube|watch video on youtube/i.test(t)){ bail() }
+                }
+              }catch(e){}
+            }
+            checkEmbed();setInterval(checkEmbed,800);
+            setTimeout(function(){ if(!ready){ bail() } },10000);
             </script>
             </body></html>
         """.trimIndent()

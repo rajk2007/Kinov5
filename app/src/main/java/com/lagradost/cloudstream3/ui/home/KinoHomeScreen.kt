@@ -6,7 +6,6 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -29,11 +28,10 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.VerticalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -42,9 +40,11 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -57,11 +57,17 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.graphics.drawable.toBitmap
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.palette.graphics.Palette
+import coil3.SingletonImageLoader
+import coil3.asDrawable
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
+import coil3.request.SuccessResult
 import coil3.request.crossfade
 import com.lagradost.cloudstream3.api.MovieResult
 import kotlinx.coroutines.delay
@@ -110,9 +116,10 @@ private fun HomeHeader(onSearchClick: () -> Unit) {
         modifier = Modifier
             .fillMaxWidth()
             .statusBarsPadding()
-            // V46: the subtitle is gone; the KINO mark and the search
-            // button shift down 2mm (~13dp) into the freed space.
-            .padding(start = 20.dp, end = 20.dp, top = 25.dp, bottom = 12.dp),
+            // V47: the KINO mark and the search button sit as high as they
+            // can — 4dp clear of the status bar (battery/time strip) so
+            // they never touch it, and the hero starts ~1.3mm (8dp) below.
+            .padding(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 8.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -122,14 +129,13 @@ private fun HomeHeader(onSearchClick: () -> Unit) {
 }
 
 /**
- * V46: the hero is a true cinematic RECTANGLE — exactly 16:9, and since TMDB
- * backdrops are themselves 16:9 the artwork is shown uncropped and pixel
- * sharp (no upscaling, no blurred edges). The outer edges are hard and
- * crisp: no dissolve into the page background. A compact scrim INSIDE the
- * rectangle (ending at its bottom edge) keeps the title block readable
- * without softening the banner's own boundary. The auto-advance indicator
- * is a story-style segmented bar on the PLAY row that fills over the full
- * 6s slide duration — the page dots are gone.
+ * V47: the hero is a PORTRAIT poster — a vertical 2:3 rectangle covering
+ * 45% of the screen height, centered, with its left and right edges
+ * dissolving into the poster's own dominant colour (Palette) so the sides
+ * blend into the artwork. The flip is vertical too (VerticalPager). The
+ * PLAY button is gone; the only indicator is ONE slim progress bar at the
+ * poster's bottom centre that fills over the 6s dwell — it shows WHEN the
+ * poster is about to change, never how many posters there are.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -137,9 +143,9 @@ private fun HeroBanner(items: List<HeroBannerItem>, onMovieClick: (MovieResult) 
     if (items.isEmpty()) return
 
     val pagerState = rememberPagerState(pageCount = { items.size })
-    // V46: one clock drives both the auto-advance and the progress bar —
-    // the bar fills linearly over 6s, flipping the page and resetting the
-    // fill. A user swipe settles first, then the fill restarts.
+    // V46 clock kept: one Animatable drives both the auto-advance and the
+    // single progress bar — the fill runs linearly over 6s, flips the page
+    // and resets. A user swipe settles first, then the fill restarts.
     val progress = remember { Animatable(0f) }
     LaunchedEffect(items.size) {
         if (items.size > 1) {
@@ -156,117 +162,157 @@ private fun HeroBanner(items: List<HeroBannerItem>, onMovieClick: (MovieResult) 
             }
         }
     }
-    // V46: exactly 16:9 — a wide cinematic rectangle, never a square.
-    val heroHeight = (LocalConfiguration.current.screenWidthDp * 9f / 16f).dp
+    // V47: the band covers 45% of the screen height; a vertical 2:3 poster
+    // fills it, centred, and the sides blend into the poster colour.
+    val context = LocalContext.current
+    val bandHeight = (LocalConfiguration.current.screenHeightDp * 0.45f).dp
+    val posterWidth = bandHeight * 2f / 3f
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(heroHeight)
+            .height(bandHeight)
     ) {
-        HorizontalPager(
+        VerticalPager(
             state = pagerState,
             modifier = Modifier.fillMaxSize()
         ) { page ->
             val item = items[page % items.size]
             val pageOffset = (pagerState.currentPage - page) + pagerState.currentPageOffsetFraction
+            // V47: the band's background IS the poster's dominant colour
+            // (darkened so white text stays readable). Falls back to a dark
+            // tone until Palette answers.
+            var dominant by remember(item.movie.poster_path) {
+                mutableStateOf(Color(0xFF15151F))
+            }
+            LaunchedEffect(item.movie.poster_path) {
+                val posterUrl = item.movie.poster_path ?: return@LaunchedEffect
+                runCatching {
+                    val result = SingletonImageLoader.get(context).execute(
+                        ImageRequest.Builder(context)
+                            .data(posterUrl)
+                            .size(48, 72)
+                            .allowHardware(false)
+                            .build()
+                    )
+                    val bitmap = (result as? SuccessResult)?.image
+                        ?.asDrawable(context.resources)
+                        ?.toBitmap()
+                    val swatch = bitmap?.let {
+                        Palette.from(it).maximumColorCount(24).generate().dominantSwatch
+                    }
+                    if (swatch != null) {
+                        val c = Color(swatch.rgb)
+                        dominant = Color(c.red * 0.72f, c.green * 0.72f, c.blue * 0.72f)
+                    }
+                }
+            }
             Box(
                 modifier = Modifier
                     .fillMaxSize()
+                    .background(dominant)
                     .clickable { onMovieClick(item.movie) }
             ) {
-                AsyncImage(
-                    model = ImageRequest.Builder(LocalContext.current)
-                        .data(item.backdropUrl ?: item.movie.poster_path ?: "")
-                        .crossfade(200)
-                        .build(),
-                    contentDescription = item.title,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .graphicsLayer { translationX = pageOffset * 40.dp.toPx() }
-                )
-                // V46: sharp edges — no dissolve. Only this compact scrim
-                // INSIDE the rectangle keeps the text readable; it ends at
-                // the banner's bottom edge so the boundary stays crisp.
+                // the centred vertical poster
                 Box(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .height(heroHeight * 0.38f)
-                        .align(Alignment.BottomCenter)
-                        .background(
-                            Brush.verticalGradient(
-                                0f to Color.Transparent,
-                                1f to Color.Black.copy(alpha = 0.62f)
-                            )
-                        )
-                )
-                // content integrated over the scrim, at the very bottom
-                Column(
-                    modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .fillMaxWidth()
-                        .padding(start = 20.dp, end = 20.dp, bottom = 18.dp)
+                        .align(Alignment.Center)
+                        .size(width = posterWidth, height = bandHeight)
+                        .graphicsLayer { translationY = pageOffset * 40.dp.toPx() }
                 ) {
-                    Text(item.title, color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Black)
-                    val meta = listOfNotNull(item.year, item.rating?.let { "★ $it" }).joinToString("  ·  ")
-                    if (meta.isNotBlank()) {
-                        Text(
-                            meta,
-                            color = Color.White.copy(alpha = 0.72f),
-                            fontSize = 13.sp,
-                            modifier = Modifier.padding(top = 4.dp)
-                        )
-                    }
-                    Row(
+                    AsyncImage(
+                        model = ImageRequest.Builder(context)
+                            .data(item.movie.poster_path ?: item.backdropUrl ?: "")
+                            .crossfade(200)
+                            .build(),
+                        contentDescription = item.title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                    // V47: sides blending — the poster's left and right
+                    // edges dissolve into the dominant colour.
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.CenterStart)
+                            .fillMaxHeight()
+                            .width(34.dp)
+                            .background(
+                                Brush.horizontalGradient(
+                                    0f to dominant,
+                                    1f to dominant.copy(alpha = 0f)
+                                )
+                            )
+                    )
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.CenterEnd)
+                            .fillMaxHeight()
+                            .width(34.dp)
+                            .background(
+                                Brush.horizontalGradient(
+                                    0f to dominant.copy(alpha = 0f),
+                                    1f to dominant
+                                )
+                            )
+                    )
+                    // compact scrim inside the poster keeps the title readable
+                    Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(top = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                            .height(bandHeight * 0.34f)
+                            .align(Alignment.BottomCenter)
+                            .background(
+                                Brush.verticalGradient(
+                                    0f to Color.Transparent,
+                                    1f to Color.Black.copy(alpha = 0.6f)
+                                )
+                            )
+                    )
+                    // title + meta centred over the poster's lower half
+                    Column(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .padding(start = 16.dp, end = 16.dp, bottom = 26.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        Row(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(22.dp))
-                                .background(Color.Black.copy(alpha = 0.55f))
-                                .border(1.dp, Color.White.copy(alpha = 0.65f), RoundedCornerShape(22.dp))
-                                .clickable { onMovieClick(item.movie) }
-                                .padding(horizontal = 22.dp, vertical = 9.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(Icons.Filled.PlayArrow, null, tint = KinoRed, modifier = Modifier.size(18.dp))
-                            Text("  PLAY", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                        Text(
+                            item.title,
+                            color = Color.White,
+                            fontSize = 21.sp,
+                            fontWeight = FontWeight.Black,
+                            textAlign = TextAlign.Center
+                        )
+                        val meta = listOfNotNull(item.year, item.rating?.let { "★ $it" }).joinToString("  ·  ")
+                        if (meta.isNotBlank()) {
+                            Text(
+                                meta,
+                                color = Color.White.copy(alpha = 0.72f),
+                                fontSize = 13.sp,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.padding(top = 4.dp)
+                            )
                         }
-                        if (items.size > 1) {
-                            // V46: story-style auto-advance indicator on the
-                            // PLAY row — replaces the old page dots.
-                            Row(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .padding(start = 12.dp),
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                repeat(items.size) { index ->
-                                    val fraction = when {
-                                        index < pagerState.currentPage -> 1f
-                                        index > pagerState.currentPage -> 0f
-                                        else -> progress.value
-                                    }
-                                    Box(
-                                        Modifier
-                                            .weight(1f)
-                                            .height(3.dp)
-                                            .clip(RoundedCornerShape(2.dp))
-                                            .background(Color.White.copy(alpha = 0.22f))
-                                    ) {
-                                        Box(
-                                            Modifier
-                                                .fillMaxHeight()
-                                                .fillMaxWidth(fraction)
-                                                .background(KinoRed)
-                                        )
-                                    }
-                                }
-                            }
+                    }
+                    // V47: ONE indicator — a slim bar at the poster's bottom
+                    // centre. It fills while the current poster is on screen
+                    // and flips with it; it never counts the posters.
+                    if (items.size > 1) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .padding(bottom = 10.dp)
+                                .width(56.dp)
+                                .height(3.dp)
+                                .clip(RoundedCornerShape(2.dp))
+                                .background(Color.White.copy(alpha = 0.25f))
+                        ) {
+                            Box(
+                                Modifier
+                                    .fillMaxHeight()
+                                    .fillMaxWidth(progress.value)
+                                    .clip(RoundedCornerShape(2.dp))
+                                    .background(KinoRed)
+                            )
                         }
                     }
                 }
