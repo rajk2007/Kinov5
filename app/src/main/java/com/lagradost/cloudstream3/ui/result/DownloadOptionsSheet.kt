@@ -335,11 +335,22 @@ fun DownloadOptionsSheet(
         coroutineScope {
             qualityOptions.map { option ->
                 launch {
-                    val size = when {
-                        getActualLinkType(option.link) == "HLS" && option.height > 0 ->
+                    // V43: every HLS row goes through the variant sampler —
+                    // the Auto/preset rows point at the master playlist, which
+                    // the estimate path handles; a plain HEAD on the .m3u8 file
+                    // only ever reported "size unavailable".
+                    val sampled = when {
+                        getActualLinkType(option.link) == "HLS" ->
                             QualityProbe.sampleVariantSize(option.link, option.variantUrl)
                         else -> getActualFileSize(option.link)
                     }
+                    // V43: last resort for HLS rows — the exact sizer HEADs
+                    // every segment with a bigger per-request budget.
+                    val size = sampled ?: if (getActualLinkType(option.link) == "HLS" &&
+                        option.variantUrl != option.link.url
+                    ) {
+                        QualityProbe.measureExactSizeForVariant(option.link, option.variantUrl)
+                    } else null
                     if (size != null && size > 0L) measuredSizes[option.id] = size
                 }
             }.joinAll()

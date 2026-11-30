@@ -589,6 +589,24 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
         }
     }
 
+    // V43: play a YouTube trailer IN-APP with the official embed, over the
+    // poster area (ExoPlayer cannot stream youtube.com/watch pages).
+    private fun showTrailerEmbed(url: String): Boolean {
+        val key = Regex("""(?:v=|youtu\.be/|embed/)([\w-]{11})""").find(url)
+            ?.groupValues?.getOrNull(1) ?: return false
+        val web = resultBinding?.resultTrailerWebview ?: return false
+        resultBinding?.resultTrailerPlay?.isVisible = false
+        web.settings.javaScriptEnabled = true
+        web.settings.domStorageEnabled = true
+        web.settings.mediaPlaybackRequiresUserGesture = false
+        web.settings.loadWithOverviewMode = true
+        web.settings.useWideViewPort = true
+        web.webChromeClient = android.webkit.WebChromeClient()
+        web.loadUrl("https://www.youtube.com/embed/$key?autoplay=1&playsinline=1&rel=0")
+        resultBinding?.resultTrailerWebHolder?.isVisible = true
+        return true
+    }
+
     // V42: YouTube trailer links come from the raw fallback (the bundled
     // NewPipe extractor is broken); they cannot play in-app.
     private fun isYouTubeUrl(url: String): Boolean {
@@ -601,7 +619,11 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
         val isSuccess =
             currentTrailers.getOrNull(index ?: currentTrailerIndex)
                 ?.let { (extractedTrailerLink, _) ->
-                    context?.let { ctx ->
+                    // V43: never hand a raw YouTube page url to the player —
+                    // it cannot play it and the poster flips to black.
+                    if (isYouTubeUrl(extractedTrailerLink.url)) {
+                        false
+                    } else context?.let { ctx ->
                         player.onPause()
                         player.loadPlayer(
                             ctx,
@@ -683,10 +705,19 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
         // itself is only laid out later (loadTrailer flips the holders), so the
         // button is safe to show here and loadTrailer() hides it once played.
         resultBinding?.resultTrailerPlay?.isVisible = currentTrailers.isNotEmpty()
-        loadTrailer()
+        // V43: never auto-load a raw YouTube trailer — ExoPlayer cannot
+        // stream it, and the old auto-load flipped the poster to a dead black
+        // surface. Keep the poster + pill; the pill plays the embed on tap.
+        val inAppPlayable = currentTrailers.any { !isYouTubeUrl(it.first.url) }
+        if (inAppPlayable) loadTrailer()
     }
 
     override fun onDestroyView() {
+        // V43: stop the in-app trailer embed along with the view
+        resultBinding?.resultTrailerWebview?.apply {
+            runCatching { loadUrl("about:blank") }
+            runCatching { onDestroy() }
+        }
         PanelsChildGestureRegionObserver.Provider.get().let { obs ->
             resultBinding?.resultCastItems?.let {
                 obs.unregister(it)
@@ -841,23 +872,39 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
                 )
             }
 
-            // V39: tap the poster button -> load and play the trailer in place.
-            // V42: if the trailer is a YouTube URL the raw fallback link cannot
-            // be played in-app (ExoPlayer cannot stream youtube.com/watch), so
-            // hand it to the system player instead of silently failing.
+            // V43: tap the Trailer pill -> play the trailer. Raw YouTube
+            // links cannot stream in ExoPlayer, so they play IN-APP via the
+            // official embed over the poster; only a non-YouTube unplayable
+            // link falls back to the system player.
             resultTrailerPlay.setOnClickListener {
                 if (currentTrailers.isEmpty()) return@setOnClickListener
-                val originalUrl = currentTrailers.getOrNull(currentTrailerIndex)?.second
-                if (originalUrl != null && isYouTubeUrl(originalUrl)) {
-                    runCatching {
-                        startActivity(
-                            Intent(Intent.ACTION_VIEW, Uri.parse(originalUrl))
-                        )
+                val current = currentTrailers.getOrNull(currentTrailerIndex) ?: return@setOnClickListener
+                when {
+                    !isYouTubeUrl(current.first.url) -> {
+                        loadTrailer()
+                        player.handleEvent(CSPlayerEvent.Play)
                     }
-                    return@setOnClickListener
+                    isYouTubeUrl(current.second) && showTrailerEmbed(current.second) -> Unit
+                    else -> {
+                        runCatching {
+                            startActivity(
+                                Intent(Intent.ACTION_VIEW, Uri.parse(current.second))
+                            )
+                        }
+                    }
                 }
-                loadTrailer()
-                player.handleEvent(CSPlayerEvent.Play)
+            }
+
+            // V43: closing the in-app trailer embed restores the poster + pill
+            resultTrailerClose.setOnClickListener {
+                runCatching { resultTrailerWebview.loadUrl("about:blank") }
+                resultTrailerWebHolder.isVisible = false
+                resultTrailerPlay.isVisible = currentTrailers.isNotEmpty()
+            }
+
+            // V43: tapping the "More" label expands the plot like tapping the text
+            resultDescriptionMore.setOnClickListener {
+                resultDescription.performClick()
             }
 
             resultCastItems.setLinearListLayout(
@@ -1320,12 +1367,25 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
                     var isExpanded = false
                     resultDescription.apply {
                         setTextHtml(d.plotText)
+                        // V43: "More"/"Less" label — visible whenever the
+                        // 3-line cap clips the plot, so it is clear text is
+                        // missing; tapping it (or the text) toggles.
+                        fun refreshMoreAffordance() {
+                            val textLayout = layout
+                            val clipped = textLayout != null && lineCount >= 3 &&
+                                textLayout.getEllipsisCount(lineCount - 1) > 0
+                            resultDescriptionMore.text = if (isExpanded) "Less" else "More"
+                            resultDescriptionMore.isVisible = isExpanded || clipped
+                        }
                         setOnClickListener {
                             isExpanded = !isExpanded
                             maxLines = if (isExpanded) {
                                 Integer.MAX_VALUE
                             } else 3
+                            // lineCount only updates after the next layout pass
+                            if (isExpanded) post { refreshMoreAffordance() } else refreshMoreAffordance()
                         }
+                        post { refreshMoreAffordance() }
                     }
 
                     populateChips(resultTag, d.tags, style = R.style.ChipOutlined)

@@ -174,24 +174,67 @@
                             android:layout_gravity="bottom"
                             android:background="@drawable/result_hero_gradient" />
 
-                        <!-- V39: tap-to-play trailer button centered on the poster -->
-                        <FrameLayout
+                        <!-- V43: Trailer pill, styled like the continue-watching
+                             Resume button (rounded, translucent black, white
+                             border) — replaces the bare 64dp circle. -->
+                        <LinearLayout
                             android:id="@+id/result_trailer_play"
-                            android:layout_width="64dp"
-                            android:layout_height="64dp"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
                             android:layout_gravity="center"
-                            android:background="@drawable/circle_white_border"
+                            android:background="@drawable/bg_trailer_pill"
                             android:clickable="true"
                             android:focusable="true"
+                            android:gravity="center"
+                            android:orientation="horizontal"
+                            android:paddingStart="16dp"
+                            android:paddingEnd="20dp"
+                            android:paddingTop="8dp"
+                            android:paddingBottom="8dp"
                             android:visibility="gone"
                             tools:visibility="visible">
 
                             <ImageView
-                                android:layout_width="32dp"
-                                android:layout_height="32dp"
-                                android:layout_gravity="center"
+                                android:layout_width="18dp"
+                                android:layout_height="18dp"
                                 android:contentDescription="@string/trailer_button_description"
                                 android:src="@drawable/netflix_play"
+                                app:tint="@android:color/white" />
+
+                            <TextView
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginStart="6dp"
+                                android:text="Trailer"
+                                android:textColor="@android:color/white"
+                                android:textSize="13sp"
+                                android:textStyle="bold" />
+                        </LinearLayout>
+
+                        <!-- V43: in-app YouTube trailer embed, shown over the
+                             poster while the trailer plays -->
+                        <FrameLayout
+                            android:id="@+id/result_trailer_web_holder"
+                            android:layout_width="match_parent"
+                            android:layout_height="match_parent"
+                            android:background="#CC000000"
+                            android:visibility="gone">
+
+                            <WebView
+                                android:id="@+id/result_trailer_webview"
+                                android:layout_width="match_parent"
+                                android:layout_height="match_parent" />
+
+                            <ImageView
+                                android:id="@+id/result_trailer_close"
+                                android:layout_width="36dp"
+                                android:layout_height="36dp"
+                                android:layout_gravity="top|end"
+                                android:layout_margin="12dp"
+                                android:background="@drawable/bg_trailer_pill"
+                                android:contentDescription="@string/trailer_button_description"
+                                android:padding="8dp"
+                                android:src="@drawable/ic_baseline_close_24"
                                 app:tint="@android:color/white" />
                         </FrameLayout>
                     </FrameLayout>
@@ -317,6 +360,8 @@
                         app:chipSpacingHorizontal="8dp"
                         app:chipSpacingVertical="8dp" />
 
+                    <!-- V43: bold + italic plot, a "More" label when the
+                         3-line cap clips it, and cast directly under it -->
                     <TextView
                         android:id="@+id/result_description"
                         android:layout_width="match_parent"
@@ -326,7 +371,49 @@
                         android:maxLines="3"
                         android:textColor="#D4D4D8"
                         android:textSize="14sp"
+                        android:textStyle="bold|italic"
                         tools:text="The adventures of a group of explorers who make use of a newly discovered wormhole to surpass the limitations on human space travel and conquer the vast distances involved in an interstellar voyage." />
+
+                    <TextView
+                        android:id="@+id/result_description_more"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:paddingBottom="4dp"
+                        android:text="More"
+                        android:textColor="#FFFFFF"
+                        android:textSize="13sp"
+                        android:textStyle="bold"
+                        android:visibility="gone"
+                        tools:text="More"
+                        tools:visibility="visible" />
+
+                    <!-- V43: cast now sits directly under the description -->
+                    <TextView
+                        android:id="@+id/result_cast_text"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="16dp"
+                        android:textColor="#FFFFFF"
+                        android:textSize="18sp"
+                        android:textStyle="bold"
+                        tools:text="Cast" />
+
+                    <androidx.recyclerview.widget.RecyclerView
+                        android:id="@+id/result_cast_items"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:clipToPadding="false"
+                        android:descendantFocusability="afterDescendants"
+                        android:fadingEdgeLength="48dp"
+                        android:focusable="false"
+                        android:focusableInTouchMode="false"
+                        android:orientation="horizontal"
+                        android:paddingTop="12dp"
+                        android:paddingBottom="8dp"
+                        android:requiresFadingEdge="horizontal"
+                        app:layoutManager="androidx.recyclerview.widget.LinearLayoutManager"
+                        tools:listitem="@layout/cast_item" />
 
                     <TextView
                         android:id="@+id/result_vpn"
@@ -592,34 +679,7 @@
                         tools:listitem="@layout/search_result_grid" />
                 </LinearLayout>
 
-                <!-- CAST -->
-                <TextView
-                    android:id="@+id/result_cast_text"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="26dp"
-                    android:paddingStart="20dp"
-                    android:paddingEnd="20dp"
-                    android:textColor="#FFFFFF"
-                    android:textSize="18sp"
-                    android:textStyle="bold"
-                    tools:text="Cast" />
-
-                <androidx.recyclerview.widget.RecyclerView
-                    android:id="@+id/result_cast_items"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:clipToPadding="false"
-                    android:descendantFocusability="afterDescendants"
-                    android:fadingEdgeLength="48dp"
-                    android:focusable="false"
-                    android:focusableInTouchMode="false"
-                    android:orientation="horizontal"
-                    android:paddingTop="12dp"
-                    android:paddingBottom="8dp"
-                    android:requiresFadingEdge="horizontal"
-                    app:layoutManager="androidx.recyclerview.widget.LinearLayoutManager"
-                    tools:listitem="@layout/cast_item" />
+                <!-- V43: cast moved directly under the description above -->
 
                 <!-- SERIES: tabs + season pills + episodes -->
                 <com.google.android.material.tabs.TabLayout

@@ -391,7 +391,10 @@ object QualityProbe {
         sizeCache[variantUrl]?.let { return@withContext it }
         val headers = requestHeaders(link)
         val result = runCatching {
-            withTimeout(4_000L) {
+            // V43: 4s was never enough on KDesa's slow CDN (the quality probe
+            // itself gets 20s) — the playlist fetches plus the segment HEADs
+            // blew the budget and every row showed "size unavailable".
+            withTimeout(15_000L) {
                 val variantResponse = if (playlistTextCache[variantUrl] == null) {
                     app.get(variantUrl, headers = headers, allowRedirects = true).also { response ->
                         playlistTextCache[variantUrl] = response.text
@@ -452,6 +455,10 @@ object QualityProbe {
                 playlistTextCache[response.url] = response.text
             }.text
         }.getOrNull() ?: return null
+        // V43: single-file BYTERANGE playlists carry an exact total.
+        parseByteRangeTotal(mediaText)?.let { total ->
+            if (total > 0L) return total.also { sizeCache[link.url] = it }
+        }
         val duration = videoSegmentEntries(mediaText, mediaUrl).sumOf { it.first }
         if (duration <= 0.0) return null
         return (topBandwidth * duration / 8.0).toLong().takeIf { it > 0L }?.also {
@@ -468,7 +475,13 @@ object QualityProbe {
     ): Long? {
         sizeCache[variantUrl]?.let { return it }
         val videoSegments = videoSegmentEntries(variantText, variantUrl)
-        if (videoSegments.size < 3) return null
+        if (videoSegments.size < 3) {
+            // V43: single-file BYTERANGE playlists carry an exact total.
+            parseByteRangeTotal(variantText)?.let { total ->
+                if (total > 0L) return total.also { sizeCache[variantUrl] = it }
+            }
+            return null
+        }
         suspend fun sample(entries: List<Pair<Double, String>>, count: Int): Long? {
             if (entries.size < 3) return null
             val indices = if (count == 3) {
@@ -479,12 +492,19 @@ object QualityProbe {
             val sampled = coroutineScope {
                 indices.map { index -> async { index to headOrRange(entries[index].second, headers) } }.awaitAll()
             }.filter { it.second > 0L }
-            if (sampled.size < 3) return null
+            // V43: require at least ONE sample instead of 3 — a slow CDN that
+            // answers only 1-2 of the 5 HEADs in budget still produces a
+            // median-based estimate instead of "size unavailable".
+            if (sampled.isEmpty()) return null
             return if (durationsVary(entries.map { it.first })) {
                 (sampled.map { (index, bytes) -> bytes.toDouble() / entries[index].first }.sorted().let { it[it.size / 2] } * entries.sumOf { it.first }).toLong()
             } else median(sampled.map { it.second }) * entries.size
         }
-        val videoTotal = sample(videoSegments, 5) ?: return null
+        // V43: when segment sampling fails (slow CDN, blocked HEADs), the
+        // exact BYTERANGE total is the last resort before giving up.
+        val videoTotal = sample(videoSegments, 5)
+            ?: parseByteRangeTotal(variantText)
+            ?: return null
         val masterText = playlistTextCache[link.url].orEmpty()
         val audioUrls = parseHlsAudioRenditionUris(masterText, link.url)
         val hasSeparateAudio = audioUrls.isNotEmpty() || masterText.contains("#EXT-X-MEDIA:TYPE=AUDIO", true)
@@ -509,14 +529,21 @@ object QualityProbe {
     }
     private fun durationsVary(values: List<Double>): Boolean = values.isNotEmpty() && (values.maxOrNull()!! - values.minOrNull()!!) / values.average() > 0.20
     private fun median(values: List<Long>): Long = values.sorted()[values.size / 2]
-    private suspend fun headOrRange(url: String, headers: Map<String, String>): Long = runCatching {
-        val head = app.head(url, headers = headers, timeout = 2)
-        if (head.code !in listOf(405, 501)) head.headers["Content-Length"]?.toLongOrNull()?.takeIf { it > 0L } ?: 0L
-        else {
+    private suspend fun headOrRange(url: String, headers: Map<String, String>): Long {
+        // V43: HEAD used to count as a failed sample when it threw (2s
+        // budget), answered with no Content-Length, or hit a 403 — three such
+        // failures meant "size unavailable". Try HEAD, then ALWAYS fall back
+        // to a Range-GET, which works even when HEAD is blocked or chunked.
+        runCatching {
+            app.head(url, headers = headers, timeout = 5)
+                .headers["Content-Length"]?.toLongOrNull()?.takeIf { it > 0L }
+        }.getOrNull()?.let { return it }
+        return runCatching {
             val ranged = app.get(url, headers = headers + ("Range" to "bytes=0-0"), allowRedirects = true)
-            Regex("bytes\\s+\\d+-\\d+/(\\d+)", RegexOption.IGNORE_CASE).find(ranged.headers["Content-Range"].orEmpty())?.groupValues?.get(1)?.toLongOrNull() ?: 0L
-        }
-    }.getOrDefault(0L)
+            Regex("bytes\\s+\\d+-\\d+/(\\d+)", RegexOption.IGNORE_CASE)
+                .find(ranged.headers["Content-Range"].orEmpty())?.groupValues?.get(1)?.toLongOrNull()
+        }.getOrNull() ?: 0L
+    }
 
     /** Measures one already-parsed HLS variant without delaying the quality list. */
     suspend fun measureExactSizeForVariant(link: ExtractorLink, variantUrl: String): Long? = withContext(Dispatchers.IO) {
