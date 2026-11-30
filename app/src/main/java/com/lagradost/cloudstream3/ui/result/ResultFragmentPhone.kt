@@ -589,6 +589,13 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
         }
     }
 
+    // V42: YouTube trailer links come from the raw fallback (the bundled
+    // NewPipe extractor is broken); they cannot play in-app.
+    private fun isYouTubeUrl(url: String): Boolean {
+        val u = url.lowercase()
+        return u.contains("youtube.com") || u.contains("youtu.be")
+    }
+
     private fun loadTrailer(index: Int? = null) {
 
         val isSuccess =
@@ -834,9 +841,21 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
                 )
             }
 
-            // V39: tap the poster button -> load and play the trailer in place
+            // V39: tap the poster button -> load and play the trailer in place.
+            // V42: if the trailer is a YouTube URL the raw fallback link cannot
+            // be played in-app (ExoPlayer cannot stream youtube.com/watch), so
+            // hand it to the system player instead of silently failing.
             resultTrailerPlay.setOnClickListener {
                 if (currentTrailers.isEmpty()) return@setOnClickListener
+                val originalUrl = currentTrailers.getOrNull(currentTrailerIndex)?.second
+                if (originalUrl != null && isYouTubeUrl(originalUrl)) {
+                    runCatching {
+                        startActivity(
+                            Intent(Intent.ACTION_VIEW, Uri.parse(originalUrl))
+                        )
+                    }
+                    return@setOnClickListener
+                }
                 loadTrailer()
                 player.handleEvent(CSPlayerEvent.Play)
             }

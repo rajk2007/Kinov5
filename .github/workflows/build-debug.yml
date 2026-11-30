@@ -43,6 +43,33 @@ jobs:
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
+      # V42: stable signing key (V40 never landed). Generated once, cached
+      # under a fixed key, so every APK is signed the same and installs over
+      # the previous build instead of failing with a parse error.
+      - name: Restore signing keystore
+        id: keystore
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/kino-ci.keystore
+          key: kino-ci-signing-keystore-v1
+
+      - name: Generate signing keystore
+        if: steps.keystore.outputs.cache-hit != 'true'
+        run: |
+          keytool -genkeypair -v \
+            -keystore ~/.android/kino-ci.keystore \
+            -alias kino \
+            -keyalg RSA -keysize 2048 -validity 36500 \
+            -storepass kinokino -keypass kinokino \
+            -dname "CN=Kino CI, OU=Kino, O=Kino, L=City, S=State, C=US"
+
+      - name: Export signing environment
+        run: |
+          echo "CI_KEYSTORE_PATH=$HOME/.android/kino-ci.keystore" >> $GITHUB_ENV
+          echo "CI_KEYSTORE_PASSWORD=kinokino" >> $GITHUB_ENV
+          echo "CI_KEY_ALIAS=kino" >> $GITHUB_ENV
+          echo "CI_KEY_PASSWORD=kinokino" >> $GITHUB_ENV
+
       - name: Build debug APK
         run: ./gradlew assembleStableDebug --no-daemon
 

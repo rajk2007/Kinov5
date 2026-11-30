@@ -83,7 +83,26 @@ android {
         }
     }
 
+    // V42: stable CI signing (V40 never landed). Every CI run used to sign
+    // with a freshly generated debug keystore, so no build could install
+    // over a previous one ("There was a problem parsing the package"). CI
+    // provides the keystore via CI_KEYSTORE_PATH; local builds without it
+    // keep the default debug signing.
+    val ciKeystorePath = System.getenv("CI_KEYSTORE_PATH")
+    val ciKeystorePassword = System.getenv("CI_KEYSTORE_PASSWORD")
+    val ciKeyAlias = System.getenv("CI_KEY_ALIAS")
+    val ciKeyPassword = System.getenv("CI_KEY_PASSWORD")
+    val hasCiKeystore = !ciKeystorePath.isNullOrBlank() && File(ciKeystorePath).exists()
+
     signingConfigs {
+        if (hasCiKeystore) {
+            create("ci") {
+                storeFile = File(ciKeystorePath!!)
+                storePassword = ciKeystorePassword
+                keyAlias = ciKeyAlias
+                keyPassword = ciKeyPassword
+            }
+        }
         // We just use SIGNING_KEY_ALIAS here since it won't change
         // so won't kill the configuration cache.
         // Removed prerelease signing config as per instructions.
@@ -139,6 +158,11 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
+            // V42: use the stable CI key when present (local builds keep
+            // default debug signing).
+            if (hasCiKeystore) {
+                signingConfig = signingConfigs.getByName("ci")
+            }
         }
     }
 

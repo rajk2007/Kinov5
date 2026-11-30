@@ -413,10 +413,50 @@ object QualityProbe {
                         playlistTextCache[response.url] = response.text
                     }.text
                 }.getOrNull() }
-                sampleFromText(link, variantUrl, videoText, audioText, headers)
+                // V42: preset rows pass the MASTER url as variantUrl. A master
+                // playlist has #EXT-X-STREAM-INF but no #EXTINF, so
+                // sampleFromText found no segments and every preset row showed
+                // "size unavailable". Estimate from the first variant's media
+                // playlist instead (duration × top BANDWIDTH / 8).
+                if (videoText.contains("#EXT-X-STREAM-INF", true) && !videoText.contains("#EXTINF:", true)) {
+                    estimateMasterPlaylistSize(link, videoText, headers)
+                } else {
+                    sampleFromText(link, variantUrl, videoText, audioText, headers)
+                }
             }
         }.getOrNull()
         result
+    }
+
+    /**
+     * V42: size estimate when the caller passed a MASTER playlist (the preset
+     * rows do). Duration = sum of #EXTINF from the first variant's media
+     * playlist; size = top BANDWIDTH / 8 × duration. The top bandwidth
+     * slightly over-estimates the lower presets, but a real number beats
+     * "size unavailable".
+     */
+    private suspend fun estimateMasterPlaylistSize(
+        link: ExtractorLink,
+        masterText: String,
+        headers: Map<String, String>,
+    ): Long? {
+        val topBandwidth = Regex("""BANDWIDTH=(\d+)""", RegexOption.IGNORE_CASE)
+            .findAll(masterText).mapNotNull { it.groupValues[1].toLongOrNull() }.maxOrNull()
+            ?: return null
+        val firstVariantUri = Regex("""#EXT-X-STREAM-INF[^\n]*\n([^\n#]+)""", RegexOption.IGNORE_CASE)
+            .find(masterText)?.groupValues?.getOrNull(1)?.trim() ?: return null
+        val mediaUrl = resolve(link.url, firstVariantUri)
+        val mediaText = playlistTextCache[mediaUrl] ?: runCatching {
+            app.get(mediaUrl, headers = headers, allowRedirects = true).also { response ->
+                playlistTextCache[mediaUrl] = response.text
+                playlistTextCache[response.url] = response.text
+            }.text
+        }.getOrNull() ?: return null
+        val duration = videoSegmentEntries(mediaText, mediaUrl).sumOf { it.first }
+        if (duration <= 0.0) return null
+        return (topBandwidth * duration / 8.0).toLong().takeIf { it > 0L }?.also {
+            sizeCache[link.url] = it
+        }
     }
 
     private suspend fun sampleFromText(

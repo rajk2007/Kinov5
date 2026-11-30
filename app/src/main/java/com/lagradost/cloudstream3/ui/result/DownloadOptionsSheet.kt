@@ -77,13 +77,44 @@ fun parseKdesaQuality(name: String): String? =
     Regex("""\b(\d{3,4}p)\b""", RegexOption.IGNORE_CASE).find(name)?.groupValues?.get(1)
 
 fun filterKdesaLinks(links: List<ExtractorLink>): List<ExtractorLink> {
-    // V37: the Orion-only filter hid the original-language streams ("Anime",
-    // "BigBang", "Vexon", ...). Keep everything except torrents/magnets; the
-    // language grouping decides how each link is labeled.
-    return links.filter {
+    // V42: user-curated source list — prefer Orion, BigBang and pure-language
+    // rows; drop the remaining mirrors (Vela/Atlas/Vexon/Evion/Selfhost/
+    // Titan/Lyra) that only duplicate the original audio. If a title has
+    // NONE of the shortlisted sources, fall back to every non-torrent link
+    // so downloads still work.
+    val nonTorrent = links.filter {
         it.type != com.lagradost.cloudstream3.utils.ExtractorLinkType.TORRENT &&
             it.type != com.lagradost.cloudstream3.utils.ExtractorLinkType.MAGNET
     }
+    val allowed = nonTorrent.filter { isKinoAllowedSource(it.name) }
+    return if (allowed.isNotEmpty()) allowed else nonTorrent
+}
+
+/**
+ * V42: the user's chosen source shortlist. A link is kept when:
+ *  - its name contains "Orion" (the dub/language provider), or
+ *  - its name is "BigBang" (the kept mirror), or
+ *  - its name is a pure language row ("Hindi", "Telugu", "English Dub", ...) —
+ *    i.e. it starts with a real language name and carries nothing else.
+ * Everything else (Vela, Atlas, Vexon, Evion, Selfhost, Titan, Lyra mirrors)
+ * is dropped.
+ */
+fun isKinoAllowedSource(name: String?): Boolean {
+    if (name.isNullOrBlank()) return true // keep untitled rows (e.g. local files)
+    val n = name.trim()
+    if (n.contains("Orion", ignoreCase = true)) return true
+    if (n.equals("BigBang", ignoreCase = true)) return true
+    val lower = n.lowercase()
+    val mirrorTokens = listOf("vela", "atlas", "vexon", "evion", "selfhost", "titan", "lyra")
+    if (mirrorTokens.any { lower.contains(it) }) return false
+    // Pure-language row: starts with a real language name and nothing else.
+    val languageLabels = listOf(
+        "hindi", "english", "telugu", "tamil", "malayalam", "kannada", "bengali",
+        "marathi", "gujarati", "punjabi", "urdu", "arabic", "french", "german",
+        "spanish", "japanese", "korean", "chinese", "russian", "italian",
+        "portuguese", "turkish", "thai", "indonesian", "original", "anime",
+    )
+    return languageLabels.any { lower == it || lower.startsWith("$it ") || lower.startsWith("$it·") || lower.startsWith("$it ·") }
 }
 
 /**
@@ -342,7 +373,9 @@ fun DownloadOptionsSheet(
                 items(qualityOptions, key = { it.id }) { option ->
                     val selected = option.id == selectedId
                     val downloaded = option.height in downloadedHeights
-                    val qualityDisplay = if (option.height > 0) "${option.width}×${option.height} (${option.label})" else option.label
+                    // V42: presets carry width=0 — showing "0×1080" is noise. The
+                // label already carries the tier ("1080p", "Auto (best available)").
+                val qualityDisplay = if (option.width > 0 && option.height > 0) "${option.width}×${option.height} (${option.label})" else option.label
                     val measured = measuredSizes[option.id]?.takeIf { it > 0L }
                     val display = when {
                         measured != null -> "$qualityDisplay · ${formatFileSize(measured)}"

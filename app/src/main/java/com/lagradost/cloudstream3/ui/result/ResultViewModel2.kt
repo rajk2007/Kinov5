@@ -2528,19 +2528,25 @@ class ResultViewModel2 : ViewModel() {
                     try {
                         val links = arrayListOf<Pair<ExtractorLink, String>>()
                         val subs = arrayListOf<SubtitleFile>()
-                        if (!loadExtractor(
-                                trailerData.extractorUrl,
-                                trailerData.referer,
-                                { subs.add(it) },
-                                {
-                                    links.add(
-                                        Pair(
-                                            it,
-                                            trailerData.extractorUrl
-                                        )
+                        val extractorRan = loadExtractor(
+                            trailerData.extractorUrl,
+                            trailerData.referer,
+                            { subs.add(it) },
+                            {
+                                links.add(
+                                    Pair(
+                                        it,
+                                        trailerData.extractorUrl
                                     )
-                                }) && trailerData.raw
-                        ) {
+                                )
+                            })
+                        // V42: loadExtractor returns true even when the extractor
+                        // threw internally (the bundled NewPipe YouTube extractor
+                        // is broken for current YouTube), so the old raw-only
+                        // branch never fired and trailers silently disappeared.
+                        // Fall back to a raw link whenever extraction produced
+                        // nothing playable.
+                        if ((!extractorRan && trailerData.raw) || links.isEmpty()) {
                             arrayListOf(
                                 Pair(
                                     newExtractorLink(
