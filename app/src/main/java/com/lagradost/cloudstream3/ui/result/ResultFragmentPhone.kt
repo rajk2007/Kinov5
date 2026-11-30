@@ -667,11 +667,35 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
         val stripWatchPageChrome = """
             (function(){
                 try{
-                    var css='header,#header,#appbar-guide-menu,#appbar,#comments,#comments-teaser,ytm-comments,ytm-comments-entry-point-header-renderer,ytm-comment-section-renderer,ytm-related-chips-slot-renderer,ytm-item-section-renderer,ytm-pivot-bar-renderer,#related,footer{display:none !important}';
+                    var css='header,#header,#appbar-guide-menu,#appbar,#below,#comments,#comments-teaser,ytm-comments,ytm-comments-entry-point-header-renderer,ytm-comment-section-renderer,ytm-related-chips-slot-renderer,ytm-item-section-renderer,ytm-pivot-bar-renderer,ytm-watch-metadata-renderer,ytm-video-description-renderer,#related,footer{display:none !important}';
                     var st=document.createElement('style');st.textContent=css;document.documentElement.appendChild(st);
                     document.body.style.background='#000';
                     var lock=function(){try{document.body.style.overflow='hidden';window.scrollTo(0,0);}catch(e){}};
                     lock();setInterval(lock,1200);
+                    // V48: YouTube re-renders its page chrome (title, channel
+                    // handle, view/like counts, the like/dislike/share row,
+                    // the subscribe button, comments, recommendations) AFTER
+                    // this script runs, so a fixed selector list can miss it.
+                    // Walk from the live <video> element up to <body> and
+                    // hide every sibling subtree that is NOT on that chain —
+                    // the player chain itself is never touched, whatever
+                    // YouTube calls its nodes today.
+                    var clean=function(){
+                        try{
+                            var v=document.querySelector('video');
+                            if(!v){return}
+                            for(var n=v;n&&n!==document.body;n=n.parentElement){
+                                var p=n.parentElement;
+                                if(!p){continue}
+                                var kids=p.children;
+                                for(var i=0;i<kids.length;i++){
+                                    var c=kids[i];
+                                    if(c!==n&&c.style&&c.style.display!=='none'){c.style.display='none'}
+                                }
+                            }
+                        }catch(e){}
+                    };
+                    clean();setInterval(clean,1200);
                     var probe=function(){
                         try{
                             var t=((document.body&&document.body.innerText)||'');

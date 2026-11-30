@@ -237,6 +237,17 @@ class KinoHomeViewModel : ViewModel() {
     private suspend fun fetchHomeData(): Pair<List<HomeRow>, List<HeroBannerItem>> = coroutineScope {
         // every section is independent — one failure must not break the feed
         val heroDeferred = async { runCatching { trendingAllDay() }.getOrDefault(emptyList()) }
+        // V48: Indian cinema gets equal billing — the hero alternates a
+        // global trending title with an Indian one (Hindi, Tamil, Telugu).
+        val heroIndianDeferred = async {
+            runCatching {
+                interleave(
+                    discoverMovies(language = "hi"),
+                    discoverMovies(language = "ta"),
+                    discoverMovies(language = "te")
+                )
+            }.getOrDefault(emptyList())
+        }
         val trendingDeferred = async { runCatching { trendingAllWeek() }.getOrDefault(emptyList()) }
         val dayDeferred = async { runCatching { trendingAllDay() }.getOrDefault(emptyList()) }
         val latestMoviesDeferred = async {
@@ -247,6 +258,12 @@ class KinoHomeViewModel : ViewModel() {
         val latestShowsDeferred = async {
             runCatching {
                 discoverShows(sortBy = "first_air_date.desc", voteCountGte = 100, airDateLte = today())
+            }.getOrDefault(emptyList())
+        }
+        // V48: latest Indian releases ride in Latest Releases too.
+        val latestIndianDeferred = async {
+            runCatching {
+                discoverMovies(language = "hi", sortBy = "primary_release_date.desc", voteCountGte = 100, releaseDateLte = today())
             }.getOrDefault(emptyList())
         }
         val animeDeferred = async { runCatching { discoverShows(genres = "16", language = "ja") }.getOrDefault(emptyList()) }
@@ -266,11 +283,13 @@ class KinoHomeViewModel : ViewModel() {
         val watchedDeferred = async { runCatching { recentWatchedTitles() }.getOrDefault(emptyList()) }
 
         // await everything before building rows (buildList is not a suspend lambda)
-        val heroItems = heroDeferred.await()
+        // V48: hero = global and Indian titles alternating, deduped.
+        val heroItems = interleave(heroDeferred.await(), heroIndianDeferred.await()).distinctBy { it.id }
         val trending = trendingDeferred.await()
         val todayTop = dayDeferred.await()
         val latestMovies = latestMoviesDeferred.await()
         val latestShows = latestShowsDeferred.await()
+        val latestIndian = latestIndianDeferred.await()
         val anime = animeDeferred.await()
         val binge = bingeDeferred.await()
         val gems = gemsDeferred.await()
@@ -297,8 +316,14 @@ class KinoHomeViewModel : ViewModel() {
             fun row(title: String, type: HomeSectionType, items: List<MovieResult>, personalized: Boolean = false) {
                 if (items.isNotEmpty()) add(HomeRow(title, items, type, personalized))
             }
-            row("Trending Now", HomeSectionType.TRENDING_NOW, trending)
-            row("Latest Releases", HomeSectionType.LATEST_RELEASES, interleave(latestMovies, latestShows))
+            // V48: Indian cinema shares the TOP of the home screen instead
+            // of a corner far below — Trending Now and Latest Releases
+            // interleave Indian titles, and the Indian rows move up right
+            // behind them.
+            row("Trending Now", HomeSectionType.TRENDING_NOW, interleave(trending, indian).distinctBy { it.id })
+            row("Indian Cinema", HomeSectionType.INDIAN, indian)
+            row("South Indian Hits", HomeSectionType.SOUTH_INDIAN, interleave(tamil, telugu, malayalam))
+            row("Latest Releases", HomeSectionType.LATEST_RELEASES, interleave(interleave(latestMovies, latestShows), latestIndian).distinctBy { it.id })
             row("Top 10 Today", HomeSectionType.TOP10_TODAY, todayTop.take(10))
             row(
                 "Kino Recommends", HomeSectionType.KINO_RECOMMENDS,
@@ -312,8 +337,6 @@ class KinoHomeViewModel : ViewModel() {
             row("Hidden Gems", HomeSectionType.HIDDEN_GEMS, gems)
             row("Mind-Bending Stories", HomeSectionType.MINDBENDING, mind)
             row("K-Drama Favorites", HomeSectionType.K_DRAMA, kdrama)
-            row("Indian Cinema", HomeSectionType.INDIAN, indian)
-            row("South Indian Hits", HomeSectionType.SOUTH_INDIAN, interleave(tamil, telugu, malayalam))
             row("Bengali Spotlight", HomeSectionType.BENGALI, bengali)
             row("Crime & Mystery", HomeSectionType.CRIME_MYSTERY, crime)
             row("Action & Adrenaline", HomeSectionType.ACTION, action)
@@ -325,7 +348,7 @@ class KinoHomeViewModel : ViewModel() {
     }
 
     private fun prepareHeroBanner(content: List<MovieResult>): List<HeroBannerItem> =
-        content.filter { !it.backdrop_path.isNullOrBlank() }.take(5).map { movie ->
+        content.filter { !it.backdrop_path.isNullOrBlank() }.take(6).map { movie ->
             HeroBannerItem(
                 movie = movie,
                 backdropUrl = movie.backdrop_path,

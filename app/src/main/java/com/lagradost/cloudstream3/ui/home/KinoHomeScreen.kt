@@ -1,5 +1,6 @@
 package com.lagradost.cloudstream3.ui.home
 
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloatAsState
@@ -33,6 +34,7 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -57,7 +59,6 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.graphics.drawable.toBitmap
@@ -71,6 +72,8 @@ import coil3.request.SuccessResult
 import coil3.request.allowHardware
 import coil3.request.crossfade
 import com.lagradost.cloudstream3.api.MovieResult
+import java.util.Locale
+import kotlin.math.round
 import kotlinx.coroutines.delay
 
 private val KinoBackground = Color(0xFF08090C)
@@ -89,21 +92,48 @@ fun KinoHomeScreen(
     val loading by viewModel.isLoading.collectAsState()
     val networkState by viewModel.networkState.collectAsState()
 
+    // V48: the current hero poster's dominant colour washes the WHOLE home
+    // screen top to bottom — behind the header and every section (Trending,
+    // Latest, Top 10 ...). It only ever paints the background: KINO stays
+    // red, the search icon stays white, every text keeps its colour.
+    var ambient by remember { mutableStateOf(Color(0xFF15151F)) }
+    val animatedAmbient by animateColorAsState(ambient, tween(durationMillis = 700), label = "ambient")
+
     Surface(color = KinoBackground, modifier = Modifier.fillMaxSize()) {
-        if (loading && rows.isEmpty()) {
-            LoadingHome()
-        } else {
-            LazyColumn(contentPadding = PaddingValues(bottom = 96.dp)) {
-                item { HomeHeader(onSearchClick) }
-                if (heroItems.isNotEmpty()) item { HeroBanner(heroItems, onMovieClick) }
-                if (networkState != KinoHomeViewModel.NetworkState.Online && !loading) {
-                    item { NetworkHint(networkState) }
-                }
-                itemsIndexed(rows, key = { index, row -> "${index}:${row.sectionType.name}:${row.title}" }) { _, row ->
-                    when (row.sectionType) {
-                        HomeSectionType.TOP10_TODAY -> Top10Section(row, onMovieClick)
-                        HomeSectionType.GENRE_PICKS -> GenrePicksRow(onGenreClick)
-                        else -> MovieSection(row, onMovieClick)
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        0f to animatedAmbient.copy(alpha = 0.55f),
+                        0.4f to animatedAmbient.copy(alpha = 0.28f),
+                        1f to animatedAmbient.copy(alpha = 0.10f)
+                    )
+                )
+        ) {
+            if (loading && rows.isEmpty()) {
+                LoadingHome()
+            } else {
+                LazyColumn(contentPadding = PaddingValues(bottom = 96.dp)) {
+                    item { HomeHeader(onSearchClick) }
+                    if (heroItems.isNotEmpty()) {
+                        item {
+                            HeroBanner(
+                                heroItems,
+                                onMovieClick,
+                                onDominantChange = { ambient = it }
+                            )
+                        }
+                    }
+                    if (networkState != KinoHomeViewModel.NetworkState.Online && !loading) {
+                        item { NetworkHint(networkState) }
+                    }
+                    itemsIndexed(rows, key = { index, row -> "${index}:${row.sectionType.name}:${row.title}" }) { _, row ->
+                        when (row.sectionType) {
+                            HomeSectionType.TOP10_TODAY -> Top10Section(row, onMovieClick)
+                            HomeSectionType.GENRE_PICKS -> GenrePicksRow(onGenreClick)
+                            else -> MovieSection(row, onMovieClick)
+                        }
                     }
                 }
             }
@@ -117,10 +147,11 @@ private fun HomeHeader(onSearchClick: () -> Unit) {
         modifier = Modifier
             .fillMaxWidth()
             .statusBarsPadding()
-            // V47: the KINO mark and the search button sit as high as they
-            // can — 4dp clear of the status bar (battery/time strip) so
-            // they never touch it, and the hero starts ~1.3mm (8dp) below.
-            .padding(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 8.dp),
+            // V48: the header sits ~1mm (6dp) lower than V47 and keeps a
+            // ~1mm (6dp) taller gap above the hero — the status bar stays
+            // clear and the hero never touches the KINO mark or the search
+            // button.
+            .padding(start = 20.dp, end = 20.dp, top = 10.dp, bottom = 14.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -130,17 +161,23 @@ private fun HomeHeader(onSearchClick: () -> Unit) {
 }
 
 /**
- * V47: the hero is a PORTRAIT poster — a vertical 2:3 rectangle covering
- * 45% of the screen height, centered, with its left and right edges
- * dissolving into the poster's own dominant colour (Palette) so the sides
- * blend into the artwork. The flip is vertical too (VerticalPager). The
- * PLAY button is gone; the only indicator is ONE slim progress bar at the
- * poster's bottom centre that fills over the 6s dwell — it shows WHEN the
- * poster is about to change, never how many posters there are.
+ * V48: the hero is a PORTRAIT poster — a vertical 2:3 rectangle now
+ * covering 55% of the screen height (V47: 45%), centered, and ALL FOUR of
+ * its edges (left, right, top, bottom) dissolve into the poster's own
+ * dominant colour (Palette) — no border-like hard edges anywhere. The
+ * band's colour is also reported up to the screen, which washes the whole
+ * home top to bottom. The flip is vertical (VerticalPager). There is NO
+ * text on the poster — no title, year or rating — and the only indicator
+ * is ONE slim progress bar at the bottom centre that fills over the 6s
+ * dwell.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun HeroBanner(items: List<HeroBannerItem>, onMovieClick: (MovieResult) -> Unit) {
+private fun HeroBanner(
+    items: List<HeroBannerItem>,
+    onMovieClick: (MovieResult) -> Unit,
+    onDominantChange: (Color) -> Unit = {}
+) {
     if (items.isEmpty()) return
 
     val pagerState = rememberPagerState(pageCount = { items.size })
@@ -163,10 +200,10 @@ private fun HeroBanner(items: List<HeroBannerItem>, onMovieClick: (MovieResult) 
             }
         }
     }
-    // V47: the band covers 45% of the screen height; a vertical 2:3 poster
-    // fills it, centred, and the sides blend into the poster colour.
+    // V48: the band now covers 55% of the screen height (V47: 45%) — the
+    // poster reads big, like the reference — and every edge blends.
     val context = LocalContext.current
-    val bandHeight = (LocalConfiguration.current.screenHeightDp * 0.45f).dp
+    val bandHeight = (LocalConfiguration.current.screenHeightDp * 0.55f).dp
     val posterWidth = bandHeight * 2f / 3f
     Box(
         modifier = Modifier
@@ -207,6 +244,11 @@ private fun HeroBanner(items: List<HeroBannerItem>, onMovieClick: (MovieResult) 
                     }
                 }
             }
+            // V48: whenever THIS page is the one on screen, its colour
+            // becomes the whole screen's ambient wash.
+            LaunchedEffect(dominant, pagerState.currentPage) {
+                if (pagerState.currentPage == page) onDominantChange(dominant)
+            }
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -229,8 +271,8 @@ private fun HeroBanner(items: List<HeroBannerItem>, onMovieClick: (MovieResult) 
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()
                     )
-                    // V47: sides blending — the poster's left and right
-                    // edges dissolve into the dominant colour.
+                    // V48: ALL FOUR edges dissolve into the dominant colour —
+                    // left and right (34dp), like V47 ...
                     Box(
                         modifier = Modifier
                             .align(Alignment.CenterStart)
@@ -255,45 +297,35 @@ private fun HeroBanner(items: List<HeroBannerItem>, onMovieClick: (MovieResult) 
                                 )
                             )
                     )
-                    // compact scrim inside the poster keeps the title readable
+                    // ... and now top and bottom too (56dp) — the V47 hard
+                    // edges that read like a border above and below the
+                    // poster are gone. The V47 black scrim and the
+                    // title/year/rating text went with them: the hero
+                    // carries NO text at all any more.
                     Box(
                         modifier = Modifier
+                            .align(Alignment.TopCenter)
                             .fillMaxWidth()
-                            .height(bandHeight * 0.34f)
-                            .align(Alignment.BottomCenter)
+                            .height(56.dp)
                             .background(
                                 Brush.verticalGradient(
-                                    0f to Color.Transparent,
-                                    1f to Color.Black.copy(alpha = 0.6f)
+                                    0f to dominant,
+                                    1f to dominant.copy(alpha = 0f)
                                 )
                             )
                     )
-                    // title + meta centred over the poster's lower half
-                    Column(
+                    Box(
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
                             .fillMaxWidth()
-                            .padding(start = 16.dp, end = 16.dp, bottom = 26.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        Text(
-                            item.title,
-                            color = Color.White,
-                            fontSize = 21.sp,
-                            fontWeight = FontWeight.Black,
-                            textAlign = TextAlign.Center
-                        )
-                        val meta = listOfNotNull(item.year, item.rating?.let { "★ $it" }).joinToString("  ·  ")
-                        if (meta.isNotBlank()) {
-                            Text(
-                                meta,
-                                color = Color.White.copy(alpha = 0.72f),
-                                fontSize = 13.sp,
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier.padding(top = 4.dp)
+                            .height(56.dp)
+                            .background(
+                                Brush.verticalGradient(
+                                    0f to dominant.copy(alpha = 0f),
+                                    1f to dominant
+                                )
                             )
-                        }
-                    }
+                    )
                     // V47: ONE indicator — a slim bar at the poster's bottom
                     // centre. It fills while the current poster is on screen
                     // and flips with it; it never counts the posters.
@@ -415,13 +447,50 @@ private fun MovieCard(movie: MovieResult, onClick: (MovieResult) -> Unit, modifi
         view.performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP)
         onClick(movie)
     }) {
-        AsyncImage(
-            model = ImageRequest.Builder(LocalContext.current).data(movie.poster_path).crossfade(150).build(),
-            contentDescription = movie.displayTitle(),
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxWidth().height(164.dp).clip(RoundedCornerShape(10.dp)).background(KinoSurface)
-        )
+        Box {
+            AsyncImage(
+                model = ImageRequest.Builder(LocalContext.current).data(movie.poster_path).crossfade(150).build(),
+                contentDescription = movie.displayTitle(),
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxWidth().height(164.dp).clip(RoundedCornerShape(10.dp)).background(KinoSurface)
+            )
+            // V48: every section poster carries a rating chip — one digit or
+            // one decimal at most ("8.2", "7.9", "8"), never longer, and
+            // hidden when the rating is unknown or under 1.0.
+            ratingBadgeOrNull(movie.vote_average)?.let { rating ->
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(5.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(Color(0xCC0A0B10))
+                        .padding(horizontal = 5.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Filled.Star, null, tint = Color(0xFFFFC53D), modifier = Modifier.size(10.dp))
+                    Text(
+                        rating,
+                        color = Color.White,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(start = 2.dp)
+                    )
+                }
+            }
+        }
         Text(movie.displayTitle(), color = Color.White.copy(alpha = .9f), fontSize = 12.sp, maxLines = 2, modifier = Modifier.padding(top = 6.dp, start = 2.dp))
+    }
+}
+
+/** V48: poster rating chip text — at most one decimal and two digits
+ *  ("8.2", "7.9", "8", "9"); null (chip hidden) below 1.0 or when unknown. */
+private fun ratingBadgeOrNull(vote: Double?): String? {
+    if (vote == null || vote < 1.0) return null
+    val capped = round(vote.coerceAtMost(9.9) * 10.0) / 10.0
+    return if (capped == capped.toInt().toDouble()) {
+        capped.toInt().toString()
+    } else {
+        String.format(Locale.US, "%.1f", capped)
     }
 }
 
