@@ -77,14 +77,12 @@ fun parseKdesaQuality(name: String): String? =
     Regex("""\b(\d{3,4}p)\b""", RegexOption.IGNORE_CASE).find(name)?.groupValues?.get(1)
 
 fun filterKdesaLinks(links: List<ExtractorLink>): List<ExtractorLink> {
-    // V54: user-curated source list — prefer VEXON, BigBang and pure-language
-    // rows. Orion is OUT (its per-language links stream malformed manifests —
-    // the provider's own bug); Vexon is IN: a multi-audio/multi-subtitle/
-    // multi-quality source whose language and quality live in the TRACKS,
-    // not in the link name (CloudStream's own track list shows them:
-    // Hindi/Kannada/Malayalam/Tamil/Telugu • Stereo • AAC, 480p/720p/1080p,
-    // subtitle tracks). If a title has NONE of the shortlisted sources,
-    // fall back to every non-torrent link so downloads still work.
+    // V55: user-curated source list — ALL THREE preferred sources stay:
+    // Vexon (multi-audio: language, quality and subtitles live in the
+    // TRACKS), BigBang, and Orion (its language IS in the link NAME —
+    // "Orion · Hindi" — so each Orion row gets its own language tab).
+    // Plus pure-language rows. If a title has NONE of them, fall back to
+    // every non-torrent link so downloads still work.
     val nonTorrent = links.filter {
         it.type != com.lagradost.cloudstream3.utils.ExtractorLinkType.TORRENT &&
             it.type != com.lagradost.cloudstream3.utils.ExtractorLinkType.MAGNET
@@ -94,22 +92,26 @@ fun filterKdesaLinks(links: List<ExtractorLink>): List<ExtractorLink> {
 }
 
 /**
- * V54: the user's chosen source shortlist. A link is kept when:
- *  - its name contains "Vexon" (the multi-audio source — language, quality
- *    and subtitles all live in its tracks), or
+ * V55: the user's chosen source shortlist — ALL THREE providers stay:
+ *  - its name contains "Vexon" (multi-audio: language, quality and
+ *    subtitles all live in its tracks — never in the link name), or
+ *  - its name contains "Orion" (the dub/language provider — its language
+ *    IS in the link name, "Orion · Hindi" etc., so each row labels its
+ *    own language), or
  *  - its name is "BigBang" (the kept mirror), or
  *  - its name is a pure language row ("Hindi", "Telugu", "English Dub", ...) —
  *    i.e. it starts with a real language name and carries nothing else.
- * Everything else (Orion's per-language rows, and the Vela/Atlas/Evion/
- * Selfhost/Titan/Lyra mirrors) is dropped.
+ * Everything else (the Vela/Atlas/Evion/Selfhost/Titan/Lyra mirrors)
+ * is dropped.
  */
 fun isKinoAllowedSource(name: String?): Boolean {
     if (name.isNullOrBlank()) return true // keep untitled rows (e.g. local files)
     val n = name.trim()
     if (n.contains("Vexon", ignoreCase = true)) return true
+    if (n.contains("Orion", ignoreCase = true)) return true
     if (n.equals("BigBang", ignoreCase = true)) return true
     val lower = n.lowercase()
-    val mirrorTokens = listOf("vela", "atlas", "orion", "evion", "selfhost", "titan", "lyra")
+    val mirrorTokens = listOf("vela", "atlas", "evion", "selfhost", "titan", "lyra")
     if (mirrorTokens.any { lower.contains(it) }) return false
     // Pure-language row: starts with a real language name and nothing else.
     val languageLabels = listOf(

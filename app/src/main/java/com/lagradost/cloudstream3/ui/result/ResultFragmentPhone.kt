@@ -663,6 +663,9 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
     // "II"/"▶" pill shows it; the draggable seekbar is the only seeker
     // again). Everything else is unchanged: single tap = bar, hold = 2x,
     // swipes = volume/brightness, ⛶ = full-screen.
+    // V55: the double tap is ZONED now: the LEFT third seeks -10s and
+    // the RIGHT third +10s (the « / » ripples are back), and only the
+    // MIDDLE third pauses / resumes. Nothing else changes.
     private fun showTrailerEmbed(url: String): Boolean {
         val key = Regex("""(?:v=|youtu\.be/|embed/)([\w-]{11})""").find(url)
             ?.groupValues?.getOrNull(1) ?: return false
@@ -816,12 +819,12 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
                         if(bdt){clearTimeout(bdt);bdt=null}
                         if(bd){bd.style.opacity='0'}
                     }
-                    // V54 GESTURES (all on the video itself): single tap
-                    // toggles the bar, double tap PAUSES / RESUMES, press-
-                    // and-hold runs 2x, a vertical
-                    // swipe sets volume (right half) or brightness (left
-                    // half — a filter on the video; a page cannot touch the
-                    // device backlight).
+                    // V55 GESTURES (all on the video itself): single tap
+                    // toggles the bar, a double tap on the LEFT / RIGHT third
+                    // seeks -/+10 seconds, a double tap in the MIDDLE pauses /
+                    // resumes, press-and-hold runs 2x, a vertical swipe sets
+                    // volume (right half) or brightness (left half — a filter on
+                    // the video; a page cannot touch the device backlight).
                     var lastTap=0,tapTimer=null,downX=0,downY=0,downT=0,moved=false,holding=false,swiped=false,holdTimer=null,brt=1.0,startVol=1.0,startBrt=1.0;
                     function attachGestures(el){
                         el.addEventListener('pointerdown',function(e){
@@ -862,8 +865,18 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
                                 if(now-lastTap<300){
                                     lastTap=0;clearTimeout(tapTimer);
                                     if(v){
-                                        if(v.paused){v.play().catch(function(){});badge('▶','center',550)}
-                                        else{v.pause();badge('II','center',550)}
+                                        var third=(window.innerWidth||1)/3;
+                                        if(downX<third){
+                                            v.currentTime=Math.max(0,(v.currentTime||0)-10);
+                                            badge('« 10 seconds','left',550);
+                                        }else if(downX>third*2){
+                                            v.currentTime=Math.min(v.duration||9e9,(v.currentTime||0)+10);
+                                            badge('10 seconds »','right',550);
+                                        }else if(v.paused){
+                                            v.play().catch(function(){});badge('▶','center',550);
+                                        }else{
+                                            v.pause();badge('II','center',550);
+                                        }
                                     }
                                 }else{
                                     lastTap=now;

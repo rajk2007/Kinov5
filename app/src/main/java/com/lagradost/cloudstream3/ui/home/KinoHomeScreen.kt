@@ -141,17 +141,15 @@ private fun HomeHeader(onSearchClick: () -> Unit) {
 }
 
 /**
- * V54: the carousel stays (V53 — landscape card, rounded 16dp, centred
- * with 24dp side margins, neighbours peeking, auto-flip every 6s) but the
- * card is TALLER now — 3:2 — and the art FITS instead of cropping, so
- * the FULL backdrop always shows: a non-16:9 file letterboxes inside the
- * card on KinoBackground (the exact page colour), so nothing ever reads
- * as a band and nothing is ever cut off. The dots stay directly under
- * the card. The details are BACK and sit BELOW the carousel now (V52
- * drew them on the poster, V53 removed them): the current movie's NAME,
- * YEAR, GENRE and RATING in curved frosted-glass chips (GlassChip,
- * restored) that follow the movie on show. A tap on the card opens the
- * title.
+ * V55: the banner is ONE SOLID RECTANGLE now — the art CROPS to fill
+ * the whole 3:2 card (V54's Fit letterboxed the 16:9 art on invisible
+ * bands, so the taller header never read as one big rectangle) — and
+ * the details are back ON the art: the current movie's NAME, YEAR,
+ * GENRE and RATING in curved frosted-glass chips (GlassChip) pinned to
+ * the banner's BOTTOM-LEFT corner, following the movie on show. The
+ * carousel itself is unchanged: rounded 16dp, centred with 24dp side
+ * margins, neighbours peeking, auto-flip every 6s, white-pill dots
+ * directly under the card. A tap on the card opens the title.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -186,34 +184,83 @@ private fun HeroBanner(
     ) {
         // V53: the peek — 24dp side margins and 12dp between pages, so the
         // neighbour cards read from both edges exactly like the reference
-        // carousel. V54: the card is TALLER (3:2) and the art FITS — the
-        // full backdrop always shows (non-16:9 art letterboxes on the
-        // card's KinoBackground, the exact page colour, so nothing is cut
-        // off and nothing reads as a band).
-        HorizontalPager(
-            state = pagerState,
-            contentPadding = PaddingValues(horizontal = 24.dp),
-            pageSpacing = 12.dp,
-            modifier = Modifier.fillMaxWidth()
-        ) { page ->
-            val item = items[page % items.size]
-            Box(
+        // carousel. V55: the art CROPS to fill the whole 3:2 card — one
+        // solid rectangle, no letterbox bands.
+        Box {
+            HorizontalPager(
+                state = pagerState,
+                contentPadding = PaddingValues(horizontal = 24.dp),
+                pageSpacing = 12.dp,
+                modifier = Modifier.fillMaxWidth()
+            ) { page ->
+                val item = items[page % items.size]
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(3f / 2f)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(KinoBackground)
+                        .clickable { onMovieClick(item.movie) }
+                ) {
+                    AsyncImage(
+                        model = ImageRequest.Builder(context)
+                            .data(item.movie.backdrop_path ?: item.backdropUrl ?: "")
+                            .crossfade(300)
+                            .build(),
+                        contentDescription = item.title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+            }
+            // V55: the details are ON the banner now, pinned to its
+            // BOTTOM-LEFT corner (36dp in = 12dp inside the settled card):
+            // the name chip above the year/genre/rating row, each chip a
+            // curved frosted-glass re-blurring the very art beneath it,
+            // and they FOLLOW the movie on show.
+            val current = items[pagerState.currentPage % items.size]
+            val glassArt = current.movie.backdrop_path ?: current.backdropUrl
+            Column(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(3f / 2f)
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(KinoBackground)
-                    .clickable { onMovieClick(item.movie) }
+                    .align(Alignment.BottomStart)
+                    .padding(start = 36.dp, end = 36.dp, bottom = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                AsyncImage(
-                    model = ImageRequest.Builder(context)
-                        .data(item.movie.backdrop_path ?: item.backdropUrl ?: "")
-                        .crossfade(300)
-                        .build(),
-                    contentDescription = item.title,
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier.fillMaxSize()
-                )
+                GlassChip(glassArt, 18.dp) {
+                    Text(
+                        current.title,
+                        color = Color.White,
+                        fontSize = 19.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 2
+                    )
+                }
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    current.year?.let { year ->
+                        GlassChip(glassArt, 50.dp) {
+                            Text(year, color = Color.White.copy(alpha = 0.88f), fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                    current.genre?.let { genre ->
+                        GlassChip(glassArt, 50.dp) {
+                            Text(genre, color = Color.White.copy(alpha = 0.88f), fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                    current.rating?.let { rating ->
+                        GlassChip(glassArt, 50.dp) {
+                            Icon(Icons.Filled.Star, null, tint = Color(0xFFFFC53D), modifier = Modifier.size(13.dp))
+                            Text(
+                                "  $rating",
+                                color = Color.White.copy(alpha = 0.88f),
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                }
             }
         }
         // V53: the ONLY indicator, like the reference: dots centred directly
@@ -238,54 +285,6 @@ private fun HeroBanner(
                                 else Color.White.copy(alpha = 0.28f)
                             )
                     )
-                }
-            }
-        }
-        // V54: the details are back — BELOW the carousel (V52 drew them on
-        // the poster), and they FOLLOW the movie on show. Each detail sits
-        // in its own curved frosted-glass chip re-blurring the very
-        // backdrop on show above, so the glass reads on any art.
-        val current = items[pagerState.currentPage % items.size]
-        val glassArt = current.movie.backdrop_path ?: current.backdropUrl
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 24.dp, end = 24.dp, top = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            GlassChip(glassArt, 18.dp) {
-                Text(
-                    current.title,
-                    color = Color.White,
-                    fontSize = 19.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 2
-                )
-            }
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                current.year?.let { year ->
-                    GlassChip(glassArt, 50.dp) {
-                        Text(year, color = Color.White.copy(alpha = 0.88f), fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
-                    }
-                }
-                current.genre?.let { genre ->
-                    GlassChip(glassArt, 50.dp) {
-                        Text(genre, color = Color.White.copy(alpha = 0.88f), fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
-                    }
-                }
-                current.rating?.let { rating ->
-                    GlassChip(glassArt, 50.dp) {
-                        Icon(Icons.Filled.Star, null, tint = Color(0xFFFFC53D), modifier = Modifier.size(13.dp))
-                        Text(
-                            "  $rating",
-                            color = Color.White.copy(alpha = 0.88f),
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
                 }
             }
         }
