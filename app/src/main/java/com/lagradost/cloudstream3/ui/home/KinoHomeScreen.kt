@@ -144,18 +144,19 @@ private fun HomeHeader(onSearchClick: () -> Unit) {
 }
 
 /**
- * V50: the hero is a 3:4 poster in a band that now covers 58% of the
- * screen height (V49: 55% — a little bigger, so the title text in the
- * poster art reads properly) and its image is fetched at FULL-HD+ quality
- * (TMDB "original" — see the ViewModel). The blend is BLACK now, not
- * poster-coloured: the band is plain KinoBackground, the poster sits on a
- * dark blurred copy of itself, its own edges feather away, and the band's
- * four edges fade to KinoBackground — the EXACT colour of the screen
- * around the band — so there is no border-like brightness step anywhere
- * and no palette extraction at all. The flip is vertical (VerticalPager).
- * There is NO text on the poster — no title, year or rating — and the
- * only indicator is ONE slim progress bar at the bottom centre that fills
- * over the 6s dwell.
+ * V51: the hero poster is a rectangle stretched a little from top to
+ * bottom — 7:10 (V50: 3:4, which read too square; V48's 2:3 was too
+ * narrow) — in a band covering 58% of the screen height, fetched at
+ * FULL-HD+ quality (TMDB "original" — see the ViewModel). The blend is
+ * BLACK, not poster-coloured: the band is plain KinoBackground, the poster
+ * sits on a dark blurred copy of itself, its own edges feather away, and
+ * the band's four edges fade to KinoBackground — the EXACT colour of the
+ * screen around the band — so there is no border-like brightness step
+ * anywhere and no palette extraction at all. The flip is vertical
+ * (VerticalPager). The NAME, YEAR, GENRE and RATING sit at the band's
+ * bottom-LEFT corner (V51), over their own soft dark gradient; the only
+ * indicator is ONE slim progress bar at the bottom centre that fills over
+ * the 6s dwell.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -185,12 +186,12 @@ private fun HeroBanner(
             }
         }
     }
-    // V50: the band grows a little (58% of the screen height, V49: 55%) —
-    // the title text in the poster art reads properly now — and the
-    // poster keeps its 3:4 shape.
+    // V51: the poster is now a rectangle stretched a little from top to
+    // bottom — 7:10 instead of V50's 3:4, which read too square; V48's
+    // 2:3 was too narrow. The band keeps its 58% of the screen height.
     val context = LocalContext.current
     val bandHeight = (LocalConfiguration.current.screenHeightDp * 0.58f).dp
-    val posterWidth = bandHeight * 3f / 4f
+    val posterWidth = bandHeight * 7f / 10f
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -326,6 +327,61 @@ private fun HeroBanner(
                             )
                         )
                 )
+                // V51: the movie NAME + YEAR + GENRE + RATING sit at the
+                // hero's bottom-LEFT corner, over their own soft dark
+                // gradient so they read on any artwork.
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .fillMaxWidth(0.66f)
+                        .background(
+                            Brush.verticalGradient(
+                                0f to Color.Transparent,
+                                0.35f to Color(0x8C000000),
+                                1f to Color(0xD9000000)
+                            )
+                        )
+                        .padding(start = 20.dp, end = 12.dp, top = 30.dp, bottom = 26.dp)
+                ) {
+                    Text(
+                        item.title,
+                        color = Color.White,
+                        fontSize = 21.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 2
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(top = 5.dp)
+                    ) {
+                        if (item.year != null) {
+                            Text(item.year, color = Color.White.copy(alpha = 0.72f), fontSize = 13.sp)
+                        }
+                        if (item.year != null && (item.genre != null || item.rating != null)) {
+                            Text("   ·   ", color = Color.White.copy(alpha = 0.45f), fontSize = 13.sp)
+                        }
+                        if (item.genre != null) {
+                            Text(item.genre, color = Color.White.copy(alpha = 0.72f), fontSize = 13.sp)
+                        }
+                        if (item.rating != null && (item.year != null || item.genre != null)) {
+                            Text("   ·   ", color = Color.White.copy(alpha = 0.45f), fontSize = 13.sp)
+                        }
+                        if (item.rating != null) {
+                            Icon(
+                                Icons.Filled.Star,
+                                null,
+                                tint = Color(0xFFFFC53D),
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Text(
+                                "  ${item.rating}",
+                                color = Color.White.copy(alpha = 0.85f),
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                }
                 // V47: ONE indicator — a slim bar at the poster's bottom
                 // centre. It fills while the current poster is on screen
                 // and flips with it; it never counts the posters. (V49: it

@@ -608,10 +608,17 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
     // script re-parents the <video> to the body, PINS it to the whole
     // WebView (the full poster area, full screen width) and builds OUR
     // OWN control bar — pause/resume, -10s/+10s skips and a draggable
-    // red seekbar with a time label, auto-hiding like a real player;
-    // tapping the video still toggles pause and brings the bar back. If
-    // the watch page shows an error, the probe still restores the poster
-    // and the play button.
+    // red seekbar with a time label. If the watch page shows an error,
+    // the probe still restores the poster and the play button.
+    // V51: UNMUTED (YouTube autoplays muted and its "Tap to unmute"
+    // button dies with the hidden chrome — the video is unmuted at pin
+    // time and re-asserted while it plays), NO tap-to-pause (a stray tap
+    // must not stop the trailer — the pause BUTTON is the only pauser),
+    // the control bar is ALWAYS visible (V50's 3s auto-hide read like
+    // the controls vanishing), and the lag is gone: the error probe
+    // stops for good once real playback has started (it used to re-read
+    // the whole page text every 1.5s) and the periodic passes run half
+    // as often.
     private fun showTrailerEmbed(url: String): Boolean {
         val key = Regex("""(?:v=|youtu\.be/|embed/)([\w-]{11})""").find(url)
             ?.groupValues?.getOrNull(1) ?: return false
@@ -677,13 +684,13 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
                     var st=document.createElement('style');st.textContent=css;document.documentElement.appendChild(st);
                     document.body.style.background='#000';
                     var lock=function(){try{document.body.style.overflow='hidden';window.scrollTo(0,0);}catch(e){}};
-                    lock();setInterval(lock,1200);
+                    lock();setInterval(lock,2400);
                     // V50 SIZE: the <video> itself is re-parented to the
                     // body and pinned to the WHOLE WebView — the full
                     // poster area, full screen width — whatever layout
                     // YouTube serves. object-fit:contain keeps the 16:9
                     // frame with no crop; stale videos stay hidden.
-                    var bar=null,v=null,vr=null,tlabel=null,playBtn=null,hideTimer=null,dragHold=false;
+                    var bar=null,v=null,vr=null,tlabel=null,playBtn=null,dragHold=false;
                     function pin(){
                         var el=document.querySelector('video');
                         if(!el){return}
@@ -692,17 +699,24 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
                             for(var i=0;i<others.length;i++){if(others[i]!==el){others[i].style.display='none'}}
                             v=el;
                             el.style.cssText='position:fixed!important;left:0!important;top:0!important;width:100vw!important;height:100vh!important;object-fit:contain!important;background:#000!important;z-index:2147483646';
-                            el.onclick=function(){if(el.paused){el.play().catch(function(){})}else{el.pause()}};
+                            // V51: unmute HERE — YouTube autoplays muted and
+                            // its own "Tap to unmute" button dies with the
+                            // hidden player chrome.
+                            el.muted=false;el.volume=1.0;
+                            // V51: NO tap-to-pause handler — a stray tap must
+                            // not stop the trailer; the pause BUTTON is the
+                            // only thing that pauses.
                             document.body.appendChild(el);
                             if(el.paused){el.play().catch(function(){})}
                         }
                         if(bar){return}
-                        // V50 CONTROLS: our own bar — YouTube's mobile
+                        // V51 CONTROLS: our own bar — YouTube's mobile
                         // controls never render in a WebView. Pause/
                         // resume, -10s / +10s skips and a draggable red
-                        // seekbar with a time label, auto-hiding like a
-                        // real player. Tapping the video still toggles
-                        // pause (V49 behaviour) and shows the bar.
+                        // seekbar with a time label. The bar is ALWAYS
+                        // visible (V50's 3s auto-hide read like the
+                        // controls vanishing) and only the buttons act —
+                        // tapping the video itself does nothing.
                         bar=document.createElement('div');
                         bar.style.cssText='position:fixed;left:0;right:0;bottom:0;z-index:2147483647;display:flex;align-items:center;gap:12px;padding:8px 14px 14px;background:linear-gradient(to top,rgba(0,0,0,0.9),rgba(0,0,0,0));-webkit-user-select:none;user-select:none;font-family:sans-serif';
                         function mkbtn(txt,fn){
@@ -728,7 +742,6 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
                         vr.addEventListener('pointerdown',function(){dragHold=true});
                         vr.addEventListener('pointerup',function(){dragHold=false});
                         vr.addEventListener('change',function(){dragHold=false});
-                        bar.addEventListener('pointermove',function(){showBar()});
                         function fmt(s){
                             s=Math.max(0,Math.floor(s||0));
                             var m=Math.floor(s/60);
@@ -736,22 +749,20 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
                         }
                         function sync(){
                             if(!v||!bar){return}
-                            playBtn.textContent=v.paused?'▶':'II';
-                            if(v.duration&&!dragHold){vr.value=String((v.currentTime/v.duration)*100)}
-                            tlabel.textContent=fmt(v.currentTime)+' / '+fmt(v.duration);
+                            // V51: keep the sound on (YouTube can re-mute)
+                            // and only write DOM that actually changed —
+                            // less churn, no lag.
+                            if(v.muted){v.muted=false;v.volume=1.0}
+                            var t=v.paused?'▶':'II';
+                            if(playBtn.textContent!==t){playBtn.textContent=t}
+                            if(v.duration&&!dragHold){
+                                var val=String((v.currentTime/v.duration)*100);
+                                if(vr.value!==val){vr.value=val}
+                            }
+                            var lab=fmt(v.currentTime)+' / '+fmt(v.duration);
+                            if(tlabel.textContent!==lab){tlabel.textContent=lab}
                         }
                         setInterval(sync,250);
-                        function showBar(){
-                            if(!bar){return}
-                            bar.style.display='flex';
-                            if(hideTimer){clearTimeout(hideTimer)}
-                            hideTimer=setTimeout(function(){if(v&&!v.paused){bar.style.display='none'}},3200);
-                        }
-                        document.addEventListener('click',function(e){
-                            if(bar&&bar.contains(e.target)){return}
-                            showBar();
-                        },true);
-                        showBar();
                     }
                     pin();setInterval(pin,900);
                     // V49 sibling-hiding walk, still from the PLAYER ROOT
@@ -775,9 +786,15 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
                             }
                         }catch(e){}
                     };
-                    clean();setInterval(clean,1200);
+                    clean();setInterval(clean,2400);
+                    // V51: this probe's full-page innerText read was the
+                    // lag — it runs ONLY until real playback starts, then
+                    // stops for good.
+                    var played=false;
                     var probe=function(){
+                        if(played){return}
                         try{
+                            if(v&&v.currentTime>0.5&&!v.paused){played=true;return}
                             var t=((document.body&&document.body.innerText)||'');
                             if(/this video is unavailable|error code/i.test(t)){
                                 try{KinoTrailer.onWatchPageFailed()}catch(e){}
