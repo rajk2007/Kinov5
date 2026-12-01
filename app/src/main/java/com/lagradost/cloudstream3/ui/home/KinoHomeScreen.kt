@@ -49,10 +49,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
@@ -147,11 +152,11 @@ private fun HomeHeader(onSearchClick: () -> Unit) {
         modifier = Modifier
             .fillMaxWidth()
             .statusBarsPadding()
-            // V48: the header sits ~1mm (6dp) lower than V47 and keeps a
-            // ~1mm (6dp) taller gap above the hero — the status bar stays
-            // clear and the hero never touches the KINO mark or the search
-            // button.
-            .padding(start = 20.dp, end = 20.dp, top = 10.dp, bottom = 14.dp),
+            // V49: the header sits as high as it can — 3dp under the
+            // status bar (~2mm above the V48 position) — and the hero
+            // starts just 2dp below it (~2mm higher than V48). Nothing
+            // touches the status bar and nothing touches the other one.
+            .padding(start = 20.dp, end = 20.dp, top = 3.dp, bottom = 2.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -200,11 +205,12 @@ private fun HeroBanner(
             }
         }
     }
-    // V48: the band now covers 55% of the screen height (V47: 45%) — the
-    // poster reads big, like the reference — and every edge blends.
+    // V49: the band keeps 55% of the screen height, but the poster is
+    // WIDER now — 3:4 instead of V48's 2:3, which read too tall and
+    // narrow — and it melts into its own blurred backdrop.
     val context = LocalContext.current
     val bandHeight = (LocalConfiguration.current.screenHeightDp * 0.55f).dp
-    val posterWidth = bandHeight * 2f / 3f
+    val posterWidth = bandHeight * 3f / 4f
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -255,12 +261,58 @@ private fun HeroBanner(
                     .background(dominant)
                     .clickable { onMovieClick(item.movie) }
             ) {
-                // the centred vertical poster
+                // V49: the backdrop is the poster ITSELF, blurred and
+                // stretched to fill the band — the poster melts into its
+                // own colours. V48's flat dominant wash over a bright
+                // poster edge is exactly what read like a border.
+                AsyncImage(
+                    model = ImageRequest.Builder(context)
+                        .data(item.movie.poster_path ?: item.backdropUrl ?: "")
+                        .crossfade(300)
+                        .build(),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .alpha(0.85f)
+                        .blur(40.dp)
+                )
+                // the centred vertical poster (3:4 now) — its own alpha
+                // feathers away over the last 44dp of every edge, so the
+                // blurred backdrop shows through: no hard cut anywhere.
                 Box(
                     modifier = Modifier
                         .align(Alignment.Center)
                         .size(width = posterWidth, height = bandHeight)
-                        .graphicsLayer { translationY = pageOffset * 40.dp.toPx() }
+                        .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen) {
+                            translationY = pageOffset * 40.dp.toPx()
+                        }
+                        .drawWithCache {
+                            val feather = 44.dp.toPx()
+                            val w = size.width
+                            val h = size.height
+                            val horizontal = Brush.horizontalGradient(
+                                colorStops = listOf(
+                                    0f to Color.Transparent,
+                                    (feather / w) to Color.Black,
+                                    (1f - feather / w) to Color.Black,
+                                    1f to Color.Transparent
+                                )
+                            )
+                            val vertical = Brush.verticalGradient(
+                                colorStops = listOf(
+                                    0f to Color.Transparent,
+                                    (feather / h) to Color.Black,
+                                    (1f - feather / h) to Color.Black,
+                                    1f to Color.Transparent
+                                )
+                            )
+                            onDrawWithContent {
+                                drawContent()
+                                drawRect(horizontal, blendMode = BlendMode.DstIn)
+                                drawRect(vertical, blendMode = BlendMode.DstIn)
+                            }
+                        }
                 ) {
                     AsyncImage(
                         model = ImageRequest.Builder(context)
@@ -271,82 +323,66 @@ private fun HeroBanner(
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()
                     )
-                    // V48: ALL FOUR edges dissolve into the dominant colour —
-                    // left and right (34dp), like V47 ...
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.CenterStart)
-                            .fillMaxHeight()
-                            .width(34.dp)
-                            .background(
-                                Brush.horizontalGradient(
-                                    0f to dominant,
-                                    1f to dominant.copy(alpha = 0f)
+                }
+                // V49: the band's own edges melt too — the top into the
+                // header wash (the dominant colour at ~50% over the
+                // near-black background) and the bottom into the section
+                // wash (~28%) — so the band itself has no hard cut above
+                // or below either.
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .height(40.dp)
+                        .background(
+                            Brush.verticalGradient(
+                                0f to Color(
+                                    dominant.red * 0.50f + 0.50f * 0.031f,
+                                    dominant.green * 0.50f + 0.50f * 0.035f,
+                                    dominant.blue * 0.50f + 0.50f * 0.047f
+                                ),
+                                1f to Color.Transparent
+                            )
+                        )
+                )
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .height(70.dp)
+                        .background(
+                            Brush.verticalGradient(
+                                0f to Color.Transparent,
+                                1f to Color(
+                                    dominant.red * 0.28f + 0.72f * 0.031f,
+                                    dominant.green * 0.28f + 0.72f * 0.035f,
+                                    dominant.blue * 0.28f + 0.72f * 0.047f
                                 )
                             )
-                    )
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.CenterEnd)
-                            .fillMaxHeight()
-                            .width(34.dp)
-                            .background(
-                                Brush.horizontalGradient(
-                                    0f to dominant.copy(alpha = 0f),
-                                    1f to dominant
-                                )
-                            )
-                    )
-                    // ... and now top and bottom too (56dp) — the V47 hard
-                    // edges that read like a border above and below the
-                    // poster are gone. The V47 black scrim and the
-                    // title/year/rating text went with them: the hero
-                    // carries NO text at all any more.
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.TopCenter)
-                            .fillMaxWidth()
-                            .height(56.dp)
-                            .background(
-                                Brush.verticalGradient(
-                                    0f to dominant,
-                                    1f to dominant.copy(alpha = 0f)
-                                )
-                            )
-                    )
+                        )
+                )
+                // V47: ONE indicator — a slim bar at the poster's bottom
+                // centre. It fills while the current poster is on screen
+                // and flips with it; it never counts the posters. (V49: it
+                // sits one layer up — outside the feathered poster box —
+                // same spot on screen, so the mask cannot fade it out.)
+                if (items.size > 1) {
                     Box(
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
-                            .fillMaxWidth()
-                            .height(56.dp)
-                            .background(
-                                Brush.verticalGradient(
-                                    0f to dominant.copy(alpha = 0f),
-                                    1f to dominant
-                                )
-                            )
-                    )
-                    // V47: ONE indicator — a slim bar at the poster's bottom
-                    // centre. It fills while the current poster is on screen
-                    // and flips with it; it never counts the posters.
-                    if (items.size > 1) {
+                            .padding(bottom = 10.dp)
+                            .width(56.dp)
+                            .height(3.dp)
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(Color.White.copy(alpha = 0.25f))
+                    ) {
                         Box(
-                            modifier = Modifier
-                                .align(Alignment.BottomCenter)
-                                .padding(bottom = 10.dp)
-                                .width(56.dp)
-                                .height(3.dp)
+                            Modifier
+                                .fillMaxHeight()
+                                .fillMaxWidth(progress.value)
                                 .clip(RoundedCornerShape(2.dp))
-                                .background(Color.White.copy(alpha = 0.25f))
-                        ) {
-                            Box(
-                                Modifier
-                                    .fillMaxHeight()
-                                    .fillMaxWidth(progress.value)
-                                    .clip(RoundedCornerShape(2.dp))
-                                    .background(KinoRed)
-                            )
-                        }
+                                .background(KinoRed)
+                        )
                     }
                 }
             }

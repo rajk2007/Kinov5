@@ -566,6 +566,10 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
         super.onCreate(savedInstanceState)
         PanelsChildGestureRegionObserver.Provider.get().apply {
             resultBinding?.resultCastItems?.let { register(it) }
+            // V49: More Like This scrolls sideways exactly like the cast
+            // row — without this registration the panels host steals its
+            // horizontal drags and the row cannot scroll at all.
+            resultBinding?.resultMltList?.let { register(it) }
         }
     }
 
@@ -591,16 +595,21 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
 
     // V43: play a YouTube trailer IN-APP over the poster area (ExoPlayer
     // cannot stream youtube.com/watch pages).
-    // V47: the V46 fallback had a blind spot. Once the IFrame player reported
-    // READY, bail() refused to fire — so when YouTube THEN rendered "This
-    // video is unavailable / Error code: 152-4 / Watch video on YouTube"
-    // inside the iframe (without an onError event), the user stayed stuck on
-    // that error page. Fix: the ready flag now only cancels the 10s
-    // never-loaded timeout, and a same-origin probe scans the embed iframe's
-    // rendered text for YouTube's error wording at any time — ready or not —
-    // and flips to the stripped mobile watch page. If THAT page also shows
-    // an error, a second probe restores the poster and the play button so
-    // the app can never get stuck on an error screen.
+    // V49: the IFrame embed ALWAYS errored on this device — every tap
+    // flashed YouTube's "This video is unavailable / Error code: 152-4 /
+    // Watch video on YouTube" page before the fallback kicked in, and the
+    // fallback then rendered a zoomed-out DESKTOP watch page (~55% width
+    // player, no pause/seek). The embed is gone entirely now: the STRIPPED
+    // MOBILE WATCH PAGE is the one and only path, loaded directly. A plain
+    // mobile-Chrome UA (the "; wv)"-stripped UA got the desktop layout)
+    // gets m.youtube.com's own mobile layout — the player renders at the
+    // full WebView width and its pause / seek / fullscreen controls are
+    // the real YouTube ones. The strip hides everything that is not the
+    // player: the sibling-hiding pass starts at the PLAYER ROOT (walking
+    // from the <video> itself hid the player's own control chrome, which
+    // sits BESIDE the <video> INSIDE the player element). If the watch
+    // page shows an error, the probe restores the poster and the play
+    // button.
     private fun showTrailerEmbed(url: String): Boolean {
         val key = Regex("""(?:v=|youtu\.be/|embed/)([\w-]{11})""").find(url)
             ?.groupValues?.getOrNull(1) ?: return false
@@ -609,38 +618,32 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
         web.settings.javaScriptEnabled = true
         web.settings.domStorageEnabled = true
         web.settings.mediaPlaybackRequiresUserGesture = false
-        web.settings.loadWithOverviewMode = true
-        web.settings.useWideViewPort = true
-        // V46: drop the app-WebView fingerprint so YouTube serves a normal
-        // embed player instead of Error 153.
-        web.settings.userAgentString = (web.settings.userAgentString ?: "")
-            .replace("; wv)", ")")
+        // V49: no overview mode, no wide viewport — the mobile page renders
+        // at the device width (the old settings rendered a desktop-width
+        // page zoomed out, which is why the player looked small).
+        web.settings.loadWithOverviewMode = false
+        web.settings.useWideViewPort = false
+        // V49: a plain mobile-Chrome UA so YouTube serves its MOBILE page
+        // (the "; wv)" suffix made YouTube serve the desktop layout to the
+        // WebView).
+        web.settings.userAgentString =
+            "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.6776.39 Mobile Safari/537.36"
+        web.setBackgroundColor(android.graphics.Color.BLACK)
         runCatching {
             val cookies = android.webkit.CookieManager.getInstance()
             cookies.setAcceptCookie(true)
             cookies.setAcceptThirdPartyCookies(web, true)
         }
         web.webChromeClient = android.webkit.WebChromeClient()
-        // bridge: any embed failure flips to the watch page (once). If the
-        // watch page ALSO fails, the poster and the play button come back.
+        // bridge: if the watch page shows an error, the poster and the play
+        // button come back — the app can never get stuck on an error screen.
         val bridge = object {
-            var fellBack = false
             var restored = false
-
-            @android.webkit.JavascriptInterface
-            fun onEmbedFailed() {
-                android.os.Handler(android.os.Looper.getMainLooper()).post {
-                    if (!fellBack) {
-                        fellBack = true
-                        web.loadUrl("https://m.youtube.com/watch?v=$key")
-                    }
-                }
-            }
 
             @android.webkit.JavascriptInterface
             fun onWatchPageFailed() {
                 android.os.Handler(android.os.Looper.getMainLooper()).post {
-                    if (fellBack && !restored) {
+                    if (!restored) {
                         restored = true
                         web.stopLoading()
                         web.isVisible = false
@@ -661,30 +664,32 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
         }
         web.addJavascriptInterface(bridge, "KinoTrailer")
         // Block every non-http(s) link so YouTube cannot bounce the user out
-        // of the app; on the watch-page fallback also hide YouTube's own page
-        // chrome AND probe for its error page (best-effort: a missed selector
-        // only leaves an element visible — it can never break the player).
+        // of the app; hide YouTube's own page chrome so ONLY the player
+        // shows, and probe for its error page (best-effort: a missed
+        // selector only leaves an element visible — it can never break the
+        // player).
         val stripWatchPageChrome = """
             (function(){
                 try{
-                    var css='header,#header,#appbar-guide-menu,#appbar,#below,#comments,#comments-teaser,ytm-comments,ytm-comments-entry-point-header-renderer,ytm-comment-section-renderer,ytm-related-chips-slot-renderer,ytm-item-section-renderer,ytm-pivot-bar-renderer,ytm-watch-metadata-renderer,ytm-video-description-renderer,#related,footer{display:none !important}';
+                    var css='header,#header,#appbar-guide-menu,#appbar,#below,#comments,#comments-teaser,ytm-comments,ytm-comments-entry-point-header-renderer,ytm-comment-section-renderer,ytm-related-chips-slot-renderer,ytm-item-section-renderer,ytm-pivot-bar-renderer,ytm-watch-metadata-renderer,ytm-video-description-renderer,#related,footer{display:none !important}#player,#player-container,#movie_player{width:100vw !important;max-width:100vw !important}';
                     var st=document.createElement('style');st.textContent=css;document.documentElement.appendChild(st);
                     document.body.style.background='#000';
                     var lock=function(){try{document.body.style.overflow='hidden';window.scrollTo(0,0);}catch(e){}};
                     lock();setInterval(lock,1200);
-                    // V48: YouTube re-renders its page chrome (title, channel
-                    // handle, view/like counts, the like/dislike/share row,
-                    // the subscribe button, comments, recommendations) AFTER
-                    // this script runs, so a fixed selector list can miss it.
-                    // Walk from the live <video> element up to <body> and
-                    // hide every sibling subtree that is NOT on that chain —
-                    // the player chain itself is never touched, whatever
-                    // YouTube calls its nodes today.
+                    // V49: hide everything EXCEPT the player, however YouTube
+                    // names its nodes. The walk starts at the PLAYER ROOT —
+                    // V48 walked from the <video> itself and hid the
+                    // player's own control chrome (pause / seek / full-
+                    // screen sit BESIDE the <video> INSIDE the player
+                    // element). From the player root upward, every sibling
+                    // subtree is hidden; nothing inside the player element
+                    // is ever touched.
                     var clean=function(){
                         try{
                             var v=document.querySelector('video');
                             if(!v){return}
-                            for(var n=v;n&&n!==document.body;n=n.parentElement){
+                            var root=v.closest('#player,#movie_player,#player-container,ytm-video-player-renderer,.html5-video-player')||v;
+                            for(var n=root;n&&n!==document.body;n=n.parentElement){
                                 var p=n.parentElement;
                                 if(!p){continue}
                                 var kids=p.children;
@@ -724,58 +729,9 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
                 }
             }
         }
-        // the embed host page: ONLY the IFrame player, nothing else — no logo
-        // bar, no ads column, no comment box, no recommendations.
-        val html = """
-            <!DOCTYPE html><html><head>
-            <meta name="viewport" content="width=device-width, initial-scale=1">
-            <meta name="referrer" content="strict-origin-when-cross-origin">
-            <style>body{margin:0;background:#000;overflow:hidden}html,body{height:100%}#player{position:fixed;top:0;left:0;width:100%;height:100%}</style>
-            </head><body>
-            <div id="player"></div>
-            <script src="https://www.youtube.com/iframe_api"></script>
-            <script>
-            var failed=false,ready=false;
-            function bail(){ if(failed){return} failed=true; try{KinoTrailer.onEmbedFailed()}catch(e){} }
-            function onYouTubeIframeAPIReady(){
-              try{
-                new YT.Player('player',{
-                  videoId:'$key',
-                  playerVars:{'autoplay':1,'playsinline':1,'rel':0,'modestbranding':1,'iv_load_policy':3,'fs':0,'enablejsapi':1},
-                  events:{
-                    onReady:function(){ ready=true; },
-                    onError:function(e){ bail() }
-                  }
-                });
-              }catch(e){ bail() }
-            }
-            // V47: the embed iframe is same-origin (this page is served from
-            // youtube.com), so its rendered text is readable. An error page
-            // ("This video is unavailable / Error code: ... / Watch video on
-            // YouTube") can appear WITHOUT onError firing — and the old
-            // bail() was blocked once the player was ready. The probe bails
-            // at any time; only the 10s timeout respects the ready flag.
-            function checkEmbed(){
-              try{
-                var ifr=document.querySelector('#player iframe')||document.querySelector('iframe');
-                if(ifr&&ifr.contentDocument&&ifr.contentDocument.body){
-                  var t=ifr.contentDocument.body.innerText||'';
-                  if(/unavailable|error code|watch on youtube|watch video on youtube/i.test(t)){ bail() }
-                }
-              }catch(e){}
-            }
-            checkEmbed();setInterval(checkEmbed,800);
-            setTimeout(function(){ if(!ready){ bail() } },10000);
-            </script>
-            </body></html>
-        """.trimIndent()
-        web.loadDataWithBaseURL(
-            "https://www.youtube.com/",
-            html,
-            "text/html",
-            "utf-8",
-            null
-        )
+        // V49: straight to the stripped mobile watch page — no embed hop,
+        // no 152-4 error flash.
+        web.loadUrl("https://m.youtube.com/watch?v=$key")
         resultBinding?.resultTrailerWebHolder?.isVisible = true
         return true
     }
@@ -892,6 +848,10 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
         }
         PanelsChildGestureRegionObserver.Provider.get().let { obs ->
             resultBinding?.resultCastItems?.let {
+                obs.unregister(it)
+            }
+
+            resultBinding?.resultMltList?.let {
                 obs.unregister(it)
             }
 
@@ -1025,6 +985,7 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
                 override fun onPanelStateChange(panelState: PanelState) {
                     PanelsChildGestureRegionObserver.Provider.get().apply {
                         resultBinding?.resultCastItems?.let { register(it) }
+                        resultBinding?.resultMltList?.let { register(it) }
                     }
                 }
             }
