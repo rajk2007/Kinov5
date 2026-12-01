@@ -1,8 +1,10 @@
 package com.lagradost.cloudstream3.ui.result
 
 import android.graphics.Color
+import android.graphics.Outline
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewOutlineProvider
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -46,6 +48,14 @@ class MltAdapter(
             scaleType = ImageView.ScaleType.CENTER_CROP
             contentDescription = context.getString(R.string.search_poster_img_des)
             setBackgroundColor(Color.rgb(14, 14, 16))
+            // V50: curved posters — the same 10dp rounded corners the home
+            // section cards use, clipped to the image itself.
+            clipToOutline = true
+            outlineProvider = object : ViewOutlineProvider() {
+                override fun getOutline(view: View, outline: Outline) {
+                    outline.setRoundRect(0, 0, view.width, view.height, 10 * density)
+                }
+            }
         }
         val title = TextView(parent.context).apply {
             layoutParams = LinearLayout.LayoutParams(width, ViewGroup.LayoutParams.WRAP_CONTENT).apply {

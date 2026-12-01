@@ -600,16 +600,18 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
     // Watch video on YouTube" page before the fallback kicked in, and the
     // fallback then rendered a zoomed-out DESKTOP watch page (~55% width
     // player, no pause/seek). The embed is gone entirely now: the STRIPPED
-    // MOBILE WATCH PAGE is the one and only path, loaded directly. A plain
-    // mobile-Chrome UA (the "; wv)"-stripped UA got the desktop layout)
-    // gets m.youtube.com's own mobile layout — the player renders at the
-    // full WebView width and its pause / seek / fullscreen controls are
-    // the real YouTube ones. The strip hides everything that is not the
-    // player: the sibling-hiding pass starts at the PLAYER ROOT (walking
-    // from the <video> itself hid the player's own control chrome, which
-    // sits BESIDE the <video> INSIDE the player element). If the watch
-    // page shows an error, the probe restores the poster and the play
-    // button.
+    // MOBILE WATCH PAGE is the one and only path, loaded directly.
+    // V50: the watch page alone was STILL not enough — YouTube served a
+    // small ~54%-width player inside the full-width WebView, and its
+    // mobile control chrome never rendered (only tap-to-pause worked),
+    // whatever UA was sent. So the page is TAKEN OVER now: the takeover
+    // script re-parents the <video> to the body, PINS it to the whole
+    // WebView (the full poster area, full screen width) and builds OUR
+    // OWN control bar — pause/resume, -10s/+10s skips and a draggable
+    // red seekbar with a time label, auto-hiding like a real player;
+    // tapping the video still toggles pause and brings the bar back. If
+    // the watch page shows an error, the probe still restores the poster
+    // and the play button.
     private fun showTrailerEmbed(url: String): Boolean {
         val key = Regex("""(?:v=|youtu\.be/|embed/)([\w-]{11})""").find(url)
             ?.groupValues?.getOrNull(1) ?: return false
@@ -676,26 +678,99 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
                     document.body.style.background='#000';
                     var lock=function(){try{document.body.style.overflow='hidden';window.scrollTo(0,0);}catch(e){}};
                     lock();setInterval(lock,1200);
-                    // V49: hide everything EXCEPT the player, however YouTube
-                    // names its nodes. The walk starts at the PLAYER ROOT —
-                    // V48 walked from the <video> itself and hid the
-                    // player's own control chrome (pause / seek / full-
-                    // screen sit BESIDE the <video> INSIDE the player
-                    // element). From the player root upward, every sibling
-                    // subtree is hidden; nothing inside the player element
-                    // is ever touched.
+                    // V50 SIZE: the <video> itself is re-parented to the
+                    // body and pinned to the WHOLE WebView — the full
+                    // poster area, full screen width — whatever layout
+                    // YouTube serves. object-fit:contain keeps the 16:9
+                    // frame with no crop; stale videos stay hidden.
+                    var bar=null,v=null,vr=null,tlabel=null,playBtn=null,hideTimer=null,dragHold=false;
+                    function pin(){
+                        var el=document.querySelector('video');
+                        if(!el){return}
+                        if(el.parentElement!==document.body){
+                            var others=document.querySelectorAll('video');
+                            for(var i=0;i<others.length;i++){if(others[i]!==el){others[i].style.display='none'}}
+                            v=el;
+                            el.style.cssText='position:fixed!important;left:0!important;top:0!important;width:100vw!important;height:100vh!important;object-fit:contain!important;background:#000!important;z-index:2147483646';
+                            el.onclick=function(){if(el.paused){el.play().catch(function(){})}else{el.pause()}};
+                            document.body.appendChild(el);
+                            if(el.paused){el.play().catch(function(){})}
+                        }
+                        if(bar){return}
+                        // V50 CONTROLS: our own bar — YouTube's mobile
+                        // controls never render in a WebView. Pause/
+                        // resume, -10s / +10s skips and a draggable red
+                        // seekbar with a time label, auto-hiding like a
+                        // real player. Tapping the video still toggles
+                        // pause (V49 behaviour) and shows the bar.
+                        bar=document.createElement('div');
+                        bar.style.cssText='position:fixed;left:0;right:0;bottom:0;z-index:2147483647;display:flex;align-items:center;gap:12px;padding:8px 14px 14px;background:linear-gradient(to top,rgba(0,0,0,0.9),rgba(0,0,0,0));-webkit-user-select:none;user-select:none;font-family:sans-serif';
+                        function mkbtn(txt,fn){
+                            var b=document.createElement('div');
+                            b.textContent=txt;
+                            b.style.cssText='color:#fff;font-size:20px;font-weight:bold;line-height:1;padding:8px;cursor:pointer;text-shadow:0 1px 2px #000';
+                            b.onclick=function(e){e.stopPropagation();fn()};
+                            return b;
+                        }
+                        var minus=mkbtn('-10s',function(){if(v){v.currentTime=Math.max(0,(v.currentTime||0)-10)}});
+                        playBtn=mkbtn('II',function(){if(!v){return}if(v.paused){v.play().catch(function(){})}else{v.pause()}});
+                        var plus=mkbtn('+10s',function(){if(v){v.currentTime=Math.min((v.duration||0),(v.currentTime||0)+10)}});
+                        vr=document.createElement('input');
+                        vr.type='range';vr.min='0';vr.max='100';vr.step='0.1';vr.value='0';
+                        vr.style.cssText='flex:1;accent-color:#E50914;height:28px;margin:0;cursor:pointer';
+                        tlabel=document.createElement('div');
+                        tlabel.style.cssText='color:#fff;font-size:12px;min-width:88px;text-align:right;text-shadow:0 1px 2px #000';
+                        bar.appendChild(minus);bar.appendChild(playBtn);bar.appendChild(vr);bar.appendChild(tlabel);
+                        document.body.appendChild(bar);
+                        vr.addEventListener('input',function(){
+                            if(v&&v.duration){v.currentTime=(parseFloat(vr.value)/100)*v.duration}
+                        });
+                        vr.addEventListener('pointerdown',function(){dragHold=true});
+                        vr.addEventListener('pointerup',function(){dragHold=false});
+                        vr.addEventListener('change',function(){dragHold=false});
+                        bar.addEventListener('pointermove',function(){showBar()});
+                        function fmt(s){
+                            s=Math.max(0,Math.floor(s||0));
+                            var m=Math.floor(s/60);
+                            return m+':'+('0'+(s%60)).slice(-2);
+                        }
+                        function sync(){
+                            if(!v||!bar){return}
+                            playBtn.textContent=v.paused?'▶':'II';
+                            if(v.duration&&!dragHold){vr.value=String((v.currentTime/v.duration)*100)}
+                            tlabel.textContent=fmt(v.currentTime)+' / '+fmt(v.duration);
+                        }
+                        setInterval(sync,250);
+                        function showBar(){
+                            if(!bar){return}
+                            bar.style.display='flex';
+                            if(hideTimer){clearTimeout(hideTimer)}
+                            hideTimer=setTimeout(function(){if(v&&!v.paused){bar.style.display='none'}},3200);
+                        }
+                        document.addEventListener('click',function(e){
+                            if(bar&&bar.contains(e.target)){return}
+                            showBar();
+                        },true);
+                        showBar();
+                    }
+                    pin();setInterval(pin,900);
+                    // V49 sibling-hiding walk, still from the PLAYER ROOT
+                    // (before pin() succeeds) or from the <video> itself
+                    // (after it moved to the body): everything that is not
+                    // the video and not our bar gets hidden, however
+                    // YouTube names its nodes.
                     var clean=function(){
                         try{
-                            var v=document.querySelector('video');
-                            if(!v){return}
-                            var root=v.closest('#player,#movie_player,#player-container,ytm-video-player-renderer,.html5-video-player')||v;
+                            var el=document.querySelector('video');
+                            if(!el){return}
+                            var root=el.closest('#player,#movie_player,#player-container,ytm-video-player-renderer,.html5-video-player')||el;
                             for(var n=root;n&&n!==document.body;n=n.parentElement){
                                 var p=n.parentElement;
                                 if(!p){continue}
                                 var kids=p.children;
                                 for(var i=0;i<kids.length;i++){
                                     var c=kids[i];
-                                    if(c!==n&&c.style&&c.style.display!=='none'){c.style.display='none'}
+                                    if(c!==n&&c!==bar&&c.style&&c.style.display!=='none'){c.style.display='none'}
                                 }
                             }
                         }catch(e){}

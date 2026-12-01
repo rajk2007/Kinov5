@@ -349,8 +349,15 @@ class KinoHomeViewModel : ViewModel() {
 
     private fun prepareHeroBanner(content: List<MovieResult>): List<HeroBannerItem> =
         content.filter { !it.backdrop_path.isNullOrBlank() }.take(6).map { movie ->
+            // V50: the hero poster is fetched at FULL-HD+ quality — TMDB
+            // "original" (typically 2000x3000, comfortably past 1080p) —
+            // instead of the w500 every section poster uses. Only these 6
+            // hero items pay for the bigger download; sections stay w500.
             HeroBannerItem(
-                movie = movie,
+                movie = movie.copy(
+                    poster_path = movie.poster_path?.replace("/t/p/w500/", "/t/p/original/"),
+                    backdrop_path = movie.backdrop_path?.replace("/t/p/w1280/", "/t/p/original/")
+                ),
                 backdropUrl = movie.backdrop_path,
                 title = movie.displayTitle(),
                 year = (movie.release_date ?: movie.first_air_date)?.take(4),
