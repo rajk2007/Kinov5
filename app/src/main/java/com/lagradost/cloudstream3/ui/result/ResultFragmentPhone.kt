@@ -93,6 +93,7 @@ import com.lagradost.cloudstream3.ui.result.MltAdapter
 import com.lagradost.cloudstream3.ui.setRecycledViewPool
 import com.lagradost.cloudstream3.ui.settings.SettingsGeneral.Companion.pickDownloadPath
 import com.lagradost.cloudstream3.ui.settings.utils.getChooseFolderLauncher
+import com.lagradost.cloudstream3.syncproviders.AccountManager.Companion.secondsToReadable
 import com.lagradost.cloudstream3.utils.AppContextUtils.getNameFull
 import com.lagradost.cloudstream3.utils.AppContextUtils.isCastApiAvailable
 import com.lagradost.cloudstream3.utils.AppContextUtils.loadCache
@@ -301,6 +302,11 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
         showDownloadBottomSheet(firstEpisode, episodes)
     }
 
+    // V53: the title's TMDB original language — used to relabel "Original"
+    // audio rows in the download sheet with the REAL language (a Hindi
+    // movie's mirror rows are Hindi audio). Resolved best-effort below.
+    private val tmdbOriginalLanguage = androidx.compose.runtime.mutableStateOf<String?>(null)
+
     private fun showDownloadBottomSheet(
         ep: ResultEpisode,
         downloadEpisodes: List<ResultEpisode> = listOf(ep),
@@ -327,8 +333,23 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
             Toast.makeText(activityContext, "Media details are still loading", Toast.LENGTH_SHORT).show()
             return
         }
+        // V53: best-effort TMDB lookup of the title's ORIGINAL language, so
+        // the download sheet can label "Original" audio rows with the real
+        // language. A miss (no match / offline) just keeps "Original".
+        if (tmdbOriginalLanguage.value == null) {
+            lifecycleScope.launch(Dispatchers.IO) {
+                runCatching {
+                    val match = com.lagradost.cloudstream3.api.TMDBApi.create()
+                        .searchMulti(com.lagradost.cloudstream3.api.TMDBApi.API_KEY, loadedResponse.name)
+                        .results.firstOrNull { it.media_type == "movie" || it.media_type == "tv" }
+                    val lang = match?.original_language
+                        ?.let { com.lagradost.cloudstream3.utils.SubtitleHelper.fromTagToEnglishLanguageName(it) }
+                    if (!lang.isNullOrBlank()) tmdbOriginalLanguage.value = lang
+                }
+            }
+        }
         fun renderLinks(links: List<ExtractorLink>) {
-            val selectedLang = links.firstOrNull()?.languageKey().orEmpty()
+            val selectedLang = links.firstOrNull()?.languageKey(tmdbOriginalLanguage.value).orEmpty()
             val downloadedHeights = if (downloadEpisodes.size == 1) {
                 val isMovie = loadedResponse is MovieLoadResponse
                 val season = ep.season ?: 1
@@ -361,6 +382,7 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
                             title = loadedResponse.name,
                             apiName = apiName,
                             isMovie = loadedResponse is MovieLoadResponse,
+                            originalLanguage = tmdbOriginalLanguage.value,
                             downloadedHeights = downloadedHeights,
                             onDownload = { selectedLink, selectedHeight, estimatedSizeBytes ->
                                 dialog.dismiss()
@@ -369,7 +391,7 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
                                         val api = APIHolder.getApiFromNameNull(apiName) ?: return@launch
                                         val response = loadedResponse
                                         val isMovie = response is MovieLoadResponse
-                                        val selectedLanguage = selectedLink.languageKey()
+                                        val selectedLanguage = selectedLink.languageKey(tmdbOriginalLanguage.value)
                                         val selectedQuality = selectedLink.effectiveQuality()
 
                                         downloadEpisodes.forEachIndexed { index, episode ->
@@ -386,10 +408,10 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
                                                 )
                                                 val usable = filterDownloadLinks(episodeLinks)
                                                 val sameSource = usable.filter { it.source.equals(selectedLink.source, true) }
-                                                val sameLanguage = usable.filter { it.languageKey().equals(selectedLanguage, true) }
+                                                val sameLanguage = usable.filter { it.languageKey(tmdbOriginalLanguage.value).equals(selectedLanguage, true) }
                                                 sameSource.firstOrNull {
                                                     it.effectiveQuality() == selectedQuality &&
-                                                        it.languageKey().equals(selectedLanguage, true)
+                                                        it.languageKey(tmdbOriginalLanguage.value).equals(selectedLanguage, true)
                                                 } ?: sameSource.firstOrNull { it.effectiveQuality() == selectedQuality }
                                                     ?: sameLanguage.firstOrNull { it.effectiveQuality() == selectedQuality }
                                                     ?: sameLanguage.firstOrNull()
@@ -629,6 +651,14 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
     // filter on the video; a page cannot touch the device backlight).
     // The seekbar is thinner, and our gesture code swallows the tap so
     // YouTube's own handlers never see it.
+    // V53: the +10 button is replaced by a FULLSCREEN button (⛶) — the
+    // double tap already covers ±10 seconds both ways. Tapping it moves
+    // the whole WebView onto the activity's content view, so the trailer
+    // (with OUR bar and gestures — the same page keeps running) covers
+    // the entire screen; the same button, or Back, puts it back. And the
+    // "2x" hold badge never showed: the V49 sibling-hiding walk hid every
+    // body child that is not the video or the bar — the badge pill joins
+    // that whitelist.
     private fun showTrailerEmbed(url: String): Boolean {
         val key = Regex("""(?:v=|youtu\.be/|embed/)([\w-]{11})""").find(url)
             ?.groupValues?.getOrNull(1) ?: return false
@@ -680,6 +710,15 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
                     }
                 }
             }
+
+            // V53: the FULLSCREEN button in the injected bar calls this —
+            // Back while full-screen goes through the same path.
+            @android.webkit.JavascriptInterface
+            fun toggleFullscreen() {
+                android.os.Handler(android.os.Looper.getMainLooper()).post {
+                    setTrailerFullscreen(!trailerFullscreen)
+                }
+            }
         }
         web.addJavascriptInterface(bridge, "KinoTrailer")
         // Block every non-http(s) link so YouTube cannot bounce the user out
@@ -700,8 +739,10 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
                     // during the YouTube-logo load it was "sometimes there,
                     // sometimes not". It starts HIDDEN: a single tap on the
                     // video brings it up, the next tap puts it away. The
-                    // -10 button is gone (the double tap seeks both ways)
-                    // and the seekbar is thinner.
+                    // seekbar is thinner; the double tap seeks ±10s both
+                    // ways already (V53: the +10 button became a
+                    // FULLSCREEN button — ⛶ toggles the whole WebView onto
+                    // the screen, via KinoTrailer.toggleFullscreen).
                     var bar=null,v=null,vr=null,tlabel=null,playBtn=null,dragHold=false;
                     bar=document.createElement('div');
                     bar.style.cssText='position:fixed;left:0;right:0;bottom:0;z-index:2147483647;display:none;align-items:center;gap:12px;padding:8px 14px 14px;background:linear-gradient(to top,rgba(0,0,0,0.9),rgba(0,0,0,0));-webkit-user-select:none;user-select:none;font-family:sans-serif';
@@ -713,13 +754,13 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
                         return b;
                     }
                     playBtn=mkbtn('II',function(){if(!v){return}if(v.paused){v.play().catch(function(){})}else{v.pause()}});
-                    var plus=mkbtn('+10s',function(){if(v){v.currentTime=Math.min((v.duration||0),(v.currentTime||0)+10)}});
+                    var full=mkbtn('⛶',function(){try{KinoTrailer.toggleFullscreen()}catch(e){}});
                     vr=document.createElement('input');
                     vr.type='range';vr.min='0';vr.max='100';vr.step='0.1';vr.value='0';
                     vr.className='kbrange';vr.style.cssText='flex:1;margin:0;cursor:pointer';
                     tlabel=document.createElement('div');
                     tlabel.style.cssText='color:#fff;font-size:12px;min-width:88px;text-align:right;text-shadow:0 1px 2px #000';
-                    bar.appendChild(playBtn);bar.appendChild(plus);bar.appendChild(vr);bar.appendChild(tlabel);
+                    bar.appendChild(playBtn);bar.appendChild(full);bar.appendChild(vr);bar.appendChild(tlabel);
                     document.body.appendChild(bar);
                     vr.addEventListener('input',function(){
                         if(v&&v.duration){v.currentTime=(parseFloat(vr.value)/100)*v.duration}
@@ -868,8 +909,10 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
                     // V49 sibling-hiding walk, still from the PLAYER ROOT
                     // (before pin() succeeds) or from the <video> itself
                     // (after it moved to the body): everything that is not
-                    // the video and not our bar gets hidden, however
-                    // YouTube names its nodes.
+                    // the video, our bar or our badge pill gets hidden,
+                    // however YouTube names its nodes. (V53: the badge was
+                    // NOT whitelisted before — this walk is what hid the
+                    // "2x" pill.)
                     var clean=function(){
                         try{
                             var el=document.querySelector('video');
@@ -881,7 +924,7 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
                                 var kids=p.children;
                                 for(var i=0;i<kids.length;i++){
                                     var c=kids[i];
-                                    if(c!==n&&c!==bar&&c.style&&c.style.display!=='none'){c.style.display='none'}
+                                    if(c!==n&&c!==bar&&c!==bd&&c.style&&c.style.display!=='none'){c.style.display='none'}
                                 }
                             }
                         }catch(e){}
@@ -1032,7 +1075,44 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
         if (inAppPlayable) loadTrailer()
     }
 
+    // V53: full-screen trailer. The ⛶ button in the injected bar moves the
+    // WebView ITSELF from the poster area onto the activity's content view
+    // (MATCH_PARENT) — the whole takeover page (video + our bar + gestures)
+    // keeps running and covers the entire screen. The same button, or Back,
+    // puts it back; the video never pauses through the move.
+    private var trailerFullscreen = false
+    private var trailerParent: ViewGroup? = null
+    private var trailerIndex = 0
+    private var trailerParams: ViewGroup.LayoutParams? = null
+
+    private fun setTrailerFullscreen(on: Boolean) {
+        val web = resultBinding?.resultTrailerWebview ?: return
+        val act = activity ?: return
+        val content = act.findViewById<ViewGroup>(android.R.id.content) ?: return
+        if (trailerFullscreen == on) return
+        if (on) {
+            val parent = web.parent as? ViewGroup ?: return
+            trailerParent = parent
+            trailerIndex = parent.indexOfChild(web)
+            trailerParams = web.layoutParams
+            parent.removeView(web)
+            content.addView(web, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+            trailerFullscreen = true
+            // Back while full-screen exits full-screen, not the page.
+            act.attachBackPressedCallback("kino_trailer_fullscreen") { setTrailerFullscreen(false) }
+        } else {
+            trailerFullscreen = false
+            act.detachBackPressedCallback("kino_trailer_fullscreen")
+            val parent = trailerParent ?: return
+            (web.parent as? ViewGroup)?.removeView(web)
+            parent.addView(web, trailerIndex, trailerParams)
+        }
+    }
+
     override fun onDestroyView() {
+        // V53: a full-screen trailer lives on the ACTIVITY's content view —
+        // put it back before the fragment view dies.
+        if (trailerFullscreen) runCatching { setTrailerFullscreen(false) }
         // V43: stop the in-app trailer embed along with the view
         resultBinding?.resultTrailerWebview?.apply {
             runCatching { loadUrl("about:blank") }
@@ -1449,8 +1529,13 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
                     if (resume.isMovie) {
                         resultPlayParent.isVisible = true
                         // V35: no separate remaining-time strip; the Play button itself
-                        // becomes the Resume button.
-                        resultPlayMovie.text = context?.getString(R.string.resume)
+                        // becomes the Resume button. (V53: it also tells HOW MUCH is
+                        // left — "Resume · 1h 12m left".)
+                        val left = secondsToReadable(
+                            (progress.maxProgress - progress.progress).coerceAtLeast(0),
+                            "0 mins"
+                        )
+                        resultPlayMovie.text = "${getString(R.string.resume)} · $left left"
                         resultResumeSeriesProgressText.isVisible = false
                     }
                     // V35: the remaining-time strip is removed for movies and series alike
@@ -2165,9 +2250,13 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
         binding.downloadButton.isGone = true
         if (playEpisode == null) return
 
-        // V35: after watching an episode the Play button becomes Resume for that episode
+        // V35: after watching an episode the Play button becomes Resume for that episode.
+        // (V53: it also tells HOW MUCH is left — "Resume · 42m left".)
         if (resumeEpisode != null && playEpisode.id == resumeEpisode.id) {
-            binding.resultPlayMovie.setText(R.string.resume)
+            val left = viewModel.resumeWatching.value?.progress?.let {
+                secondsToReadable((it.maxProgress - it.progress).coerceAtLeast(0), "0 mins")
+            }
+            binding.resultPlayMovie.text = if (left != null) "${getString(R.string.resume)} · $left left" else getString(R.string.resume)
         } else {
             binding.resultPlayMovie.setText(R.string.kino_play)
         }

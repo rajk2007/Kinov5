@@ -215,10 +215,15 @@ fun normalizeLanguageName(raw: String?, fallback: String = "Audio"): String {
     return fallback
 }
 
-fun ExtractorLink.languageKey(): String {
+fun ExtractorLink.languageKey(originalLanguage: String? = null): String {
     // V37: provider stream names map to real language labels first ("Anime" is
     // Japanese, mirrors are the original audio), then the V35 normalization runs.
-    kdesaLanguageLabel(name)?.let { return it }
+    // V53: when the title's TMDB original language is known, an "Original" row
+    // IS that language — a Hindi movie's mirror rows are Hindi audio, so they
+    // are labeled "Hindi" (merging with any separately named Hindi row) instead
+    // of a mystery "Original" next to a possibly broken provider "Hindi".
+    val fallback = originalLanguage?.takeIf { it.isNotBlank() } ?: "Original"
+    kdesaLanguageLabel(name)?.let { return if (it == "Original") fallback else it }
     parseKdesaLanguage(name)?.let { return normalizeLanguageName(it) }
     parseLanguageFromLinkName(name)?.let { return normalizeLanguageName(it) }
     val qStr = Qualities.getStringByInt(effectiveQuality()).ifBlank { parseQualityFromLinkName(name) ?: "" }
@@ -226,7 +231,7 @@ fun ExtractorLink.languageKey(): String {
         .replace(Regex("""\b\d{3,4}\s*p\b|\b4[kK]\b""", RegexOption.IGNORE_CASE), "")
         .replace(Regex("""[•·\-–—_|\[\](){ } :]"""), " ")
         .replace(Regex("\\s+"), " ").trim()
-    return normalizeLanguageName(residual.ifBlank { name }, fallback = "Original")
+    return normalizeLanguageName(residual.ifBlank { name }, fallback = fallback)
 }
 
 data class QualityOption(
@@ -245,6 +250,7 @@ fun DownloadOptionsSheet(
     title: String = "",
     apiName: String = "",
     isMovie: Boolean = false,
+    originalLanguage: String? = null,
     downloadedHeights: Set<Int> = emptySet(),
     onDownload: (ExtractorLink, Int, Long) -> Unit,
     onDismiss: () -> Unit,
@@ -254,7 +260,9 @@ fun DownloadOptionsSheet(
             if (link.effectiveQuality() != link.quality) ExtractorLink(link.source, link.name, link.url, link.referer, link.effectiveQuality(), link.headers, link.extractorData, link.type, link.audioTracks) else link
         }
     }
-    val groupedLinks = remember(normalized) { normalized.groupBy { it.languageKey() }.mapValues { (_, group) -> group.distinctBy { it.url }.sortedByDescending { it.effectiveQuality() } }.toSortedMap(String.CASE_INSENSITIVE_ORDER) }
+    // V53: re-keyed on originalLanguage so the chips relabel when the TMDB
+    // lookup resolves after the sheet opened.
+    val groupedLinks = remember(normalized, originalLanguage) { normalized.groupBy { it.languageKey(originalLanguage) }.mapValues { (_, group) -> group.distinctBy { it.url }.sortedByDescending { it.effectiveQuality() } }.toSortedMap(String.CASE_INSENSITIVE_ORDER) }
     val languages = groupedLinks.keys.toList()
     var selectedLanguage by remember(languages) { mutableStateOf(languages.firstOrNull() ?: "") }
     val selectedLinks = groupedLinks[selectedLanguage].orEmpty()

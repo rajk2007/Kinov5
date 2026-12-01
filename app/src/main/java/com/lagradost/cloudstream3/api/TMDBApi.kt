@@ -143,6 +143,7 @@ data class MovieResult(
     val release_date: String? = null,
     val first_air_date: String? = null,
     val media_type: String? = null,
+    val original_language: String? = null,
     val genre_ids: List<Int>? = null,
     val providerUrl: String? = null,
     val providerApiName: String? = null

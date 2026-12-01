@@ -1,12 +1,8 @@
 package com.lagradost.cloudstream3.ui.home
 
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -15,8 +11,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -30,7 +26,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.pager.VerticalPager
+import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -49,22 +45,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.scale
-import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.CompositingStrategy
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -147,20 +136,15 @@ private fun HomeHeader(onSearchClick: () -> Unit) {
 }
 
 /**
- * V51: the hero poster is a rectangle stretched a little from top to
- * bottom — 7:10 (V50: 3:4, which read too square; V48's 2:3 was too
- * narrow) — in a band covering 58% of the screen height, fetched at
- * FULL-HD+ quality (TMDB "original" — see the ViewModel). The blend is
- * BLACK, not poster-coloured: the band is plain KinoBackground, the poster
- * sits on a dark blurred copy of itself, its own edges feather away, and
- * the band's four edges fade to KinoBackground — the EXACT colour of the
- * screen around the band — so there is no border-like brightness step
- * anywhere and no palette extraction at all. The flip is vertical
- * (VerticalPager). The NAME, YEAR, GENRE and RATING sit at the band's
- * bottom-LEFT corner, each in its own curved frosted-glass chip (V52 —
- * GlassChip re-draws the artwork inside the chip, blurred); the only
- * indicator is ONE slim progress bar at the bottom centre that fills over
- * the 6s dwell.
+ * V53: the auto-scroll banner is a horizontal CAROUSEL like the reference
+ * design: ONE landscape 16:9 backdrop card, rounded 16dp, centred with
+ * 24dp side margins while the neighbour cards peek in from both edges,
+ * flipping automatically every 6s. NOTHING is drawn over the artwork —
+ * the title lives in the backdrop key art itself, like the reference; the
+ * ONLY indicator is the row of dots centred directly under the card: the
+ * active page a wide white pill, the rest small dim circles. The image is
+ * the TMDB backdrop at "original" quality (see the ViewModel); a tap
+ * opens the title.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -171,10 +155,8 @@ private fun HeroBanner(
     if (items.isEmpty()) return
 
     val pagerState = rememberPagerState(pageCount = { items.size })
-    // V46 clock kept: one Animatable drives both the auto-advance and the
-    // single progress bar — the fill runs linearly over 6s, flips the page
-    // and resets. A user swipe settles first, then the fill restarts.
-    val progress = remember { Animatable(0f) }
+    // V46 clock kept, reshaped for the carousel: dwell 6s on a page, then
+    // flip to the next; a user drag settles first, then the clock restarts.
     LaunchedEffect(items.size) {
         if (items.size > 1) {
             while (true) {
@@ -182,270 +164,74 @@ private fun HeroBanner(
                     delay(120)
                     continue
                 }
-                progress.snapTo(0f)
-                progress.animateTo(1f, tween(durationMillis = 6_000, easing = LinearEasing))
+                delay(6_000)
                 if (!pagerState.isScrollInProgress) {
                     pagerState.animateScrollToPage((pagerState.currentPage + 1) % items.size)
                 }
             }
         }
     }
-    // V51: the poster is now a rectangle stretched a little from top to
-    // bottom — 7:10 instead of V50's 3:4, which read too square; V48's
-    // 2:3 was too narrow. The band keeps its 58% of the screen height.
     val context = LocalContext.current
-    val bandHeight = (LocalConfiguration.current.screenHeightDp * 0.58f).dp
-    val posterWidth = bandHeight * 7f / 10f
-    Box(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .height(bandHeight)
+            .padding(top = 10.dp, bottom = 6.dp)
     ) {
-        VerticalPager(
+        // V53: the peek — 24dp side margins and 12dp between pages, so the
+        // neighbour cards read from both edges exactly like the reference
+        // carousel. Each card is one rounded 16:9 landscape backdrop.
+        HorizontalPager(
             state = pagerState,
-            modifier = Modifier.fillMaxSize()
+            contentPadding = PaddingValues(horizontal = 24.dp),
+            pageSpacing = 12.dp,
+            modifier = Modifier.fillMaxWidth()
         ) { page ->
             val item = items[page % items.size]
-            val pageOffset = (pagerState.currentPage - page) + pagerState.currentPageOffsetFraction
-            // V50: no colour extraction at all and nothing to report up —
-            // the band is plain KinoBackground and the poster melts into it
-            // by FADING (the dark backdrop below + the four edge scrims),
-            // not by colour-matching.
             Box(
                 modifier = Modifier
-                    .fillMaxSize()
-                    .background(KinoBackground)
+                    .fillMaxWidth()
+                    .aspectRatio(16f / 9f)
+                    .clip(RoundedCornerShape(16.dp))
                     .clickable { onMovieClick(item.movie) }
             ) {
-                // V50: the backdrop is still the poster itself, blurred,
-                // but MUCH darker now (55% alpha over the black band; V49:
-                // 85%) — colour still bleeds out around the poster, but it
-                // reads as a dark vignette, not a bright framed panel.
+                // the TMDB backdrop art IS 16:9 — Crop only trims the rare
+                // non-16:9 "original" file. Nothing is drawn over the art.
                 AsyncImage(
                     model = ImageRequest.Builder(context)
-                        .data(item.movie.poster_path ?: item.backdropUrl ?: "")
+                        .data(item.movie.backdrop_path ?: item.backdropUrl ?: "")
                         .crossfade(300)
                         .build(),
-                    contentDescription = null,
+                    contentDescription = item.title,
                     contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .alpha(0.55f)
-                        .blur(40.dp)
+                    modifier = Modifier.fillMaxSize()
                 )
-                // the centred vertical poster (7:10 now) — its own alpha
-                // feathers away over the last 44dp of every edge, so the
-                // blurred backdrop shows through: no hard cut anywhere.
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.Center)
-                        .size(width = posterWidth, height = bandHeight)
-                        .graphicsLayer {
-                            compositingStrategy = CompositingStrategy.Offscreen
-                            translationY = pageOffset * 40.dp.toPx()
-                        }
-                        .drawWithCache {
-                            val feather = 44.dp.toPx()
-                            val w = size.width
-                            val h = size.height
-                            val horizontal = Brush.horizontalGradient(
-                                0f to Color.Transparent,
-                                (feather / w) to Color.Black,
-                                (1f - feather / w) to Color.Black,
-                                1f to Color.Transparent
-                            )
-                            val vertical = Brush.verticalGradient(
-                                0f to Color.Transparent,
-                                (feather / h) to Color.Black,
-                                (1f - feather / h) to Color.Black,
-                                1f to Color.Transparent
-                            )
-                            onDrawWithContent {
-                                drawContent()
-                                drawRect(horizontal, blendMode = BlendMode.DstIn)
-                                drawRect(vertical, blendMode = BlendMode.DstIn)
-                            }
-                        }
-                ) {
-                    AsyncImage(
-                        model = ImageRequest.Builder(context)
-                            .data(item.movie.poster_path ?: item.backdropUrl ?: "")
-                            .crossfade(200)
-                            .build(),
-                        contentDescription = item.title,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                }
-                // V50: the band's own FOUR edges fade to KinoBackground —
-                // the EXACT colour of the screen around the band — top and
-                // bottom (V49's colour-tinted fades were exactly what read
-                // as a border: the bright band stepped hard onto the darker
-                // wash) and now the left and right too. Nothing in the band
-                // can cut off against the home anywhere.
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .fillMaxWidth()
-                        .height(36.dp)
-                        .background(
-                            Brush.verticalGradient(
-                                0f to KinoBackground,
-                                1f to Color.Transparent
-                            )
-                        )
-                )
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                        .height(56.dp)
-                        .background(
-                            Brush.verticalGradient(
-                                0f to Color.Transparent,
-                                1f to KinoBackground
-                            )
-                        )
-                )
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.CenterStart)
-                        .fillMaxHeight()
-                        .width(32.dp)
-                        .background(
-                            Brush.horizontalGradient(
-                                0f to KinoBackground,
-                                1f to Color.Transparent
-                            )
-                        )
-                )
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.CenterEnd)
-                        .fillMaxHeight()
-                        .width(32.dp)
-                        .background(
-                            Brush.horizontalGradient(
-                                0f to Color.Transparent,
-                                1f to KinoBackground
-                            )
-                        )
-                )
-                // V52: the name and EVERY detail (year, genre, rating) sit
-                // at the hero's bottom-LEFT corner, each in its own curved
-                // frosted-glass chip — GlassChip re-draws the artwork
-                // inside the chip, blurred, so the glass reads on any
-                // artwork.
-                Column(
-                    modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .padding(start = 20.dp, end = 12.dp, bottom = 26.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    GlassChip(item.movie.poster_path ?: item.backdropUrl, 18.dp) {
-                        Text(
-                            item.title,
-                            color = Color.White,
-                            fontSize = 19.sp,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 2
-                        )
-                    }
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        item.year?.let { year ->
-                            GlassChip(item.movie.poster_path ?: item.backdropUrl, 50.dp) {
-                                Text(year, color = Color.White.copy(alpha = 0.88f), fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
-                            }
-                        }
-                        item.genre?.let { genre ->
-                            GlassChip(item.movie.poster_path ?: item.backdropUrl, 50.dp) {
-                                Text(genre, color = Color.White.copy(alpha = 0.88f), fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
-                            }
-                        }
-                        item.rating?.let { rating ->
-                            GlassChip(item.movie.poster_path ?: item.backdropUrl, 50.dp) {
-                                Icon(Icons.Filled.Star, null, tint = Color(0xFFFFC53D), modifier = Modifier.size(13.dp))
-                                Text(
-                                    "  $rating",
-                                    color = Color.White.copy(alpha = 0.88f),
-                                    fontSize = 12.5.sp,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                            }
-                        }
-                    }
-                }
-                // V47: ONE indicator — a slim bar at the poster's bottom
-                // centre. It fills while the current poster is on screen
-                // and flips with it; it never counts the posters. (V49: it
-                // sits one layer up — outside the feathered poster box —
-                // same spot on screen, so the mask cannot fade it out.)
-                if (items.size > 1) {
+            }
+        }
+        // V53: the ONLY indicator, like the reference: dots centred directly
+        // under the card — the active page a wide white pill, the rest small
+        // dim circles. No progress bar any more.
+        if (items.size > 1) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.CenterHorizontally)
+                    .padding(top = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                repeat(items.size) { index ->
+                    val active = index == pagerState.currentPage
                     Box(
                         modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .padding(bottom = 10.dp)
-                            .width(56.dp)
-                            .height(3.dp)
-                            .clip(RoundedCornerShape(2.dp))
-                            .background(Color.White.copy(alpha = 0.25f))
-                    ) {
-                        Box(
-                            Modifier
-                                .fillMaxHeight()
-                                .fillMaxWidth(progress.value)
-                                .clip(RoundedCornerShape(2.dp))
-                                .background(KinoRed)
-                        )
-                    }
+                            .size(width = if (active) 20.dp else 6.dp, height = 6.dp)
+                            .clip(RoundedCornerShape(3.dp))
+                            .background(
+                                if (active) Color.White
+                                else Color.White.copy(alpha = 0.28f)
+                            )
+                    )
                 }
             }
         }
-    }
-}
-
-// V52: one curved frosted-glass chip for the hero details. A page cannot
-// blur what renders BEHIND a composable, so the glass is honest about it:
-// the SAME poster art is re-drawn inside the chip, cropped to its
-// bottom-left (the very corner the chips sit on) and blurred — under a
-// dark tint, with a bright curved rim on top. The blur needs Android 12
-// (API 31); older devices keep the translucent chip without the blur.
-@Composable
-private fun GlassChip(
-    poster: Any?,
-    corner: Dp,
-    content: @Composable RowScope.() -> Unit
-) {
-    val context = LocalContext.current
-    Box(modifier = Modifier.clip(RoundedCornerShape(corner))) {
-        AsyncImage(
-            model = ImageRequest.Builder(context)
-                .data(poster ?: "")
-                .crossfade(200)
-                .build(),
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            alignment = Alignment.BottomStart,
-            modifier = Modifier
-                .matchParentSize()
-                .blur(14.dp)
-                .alpha(0.6f)
-        )
-        Box(
-            modifier = Modifier
-                .matchParentSize()
-                .background(Color(0x66000000))
-        )
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier
-                .border(0.8.dp, Color(0x73FFFFFF), RoundedCornerShape(corner))
-                .padding(horizontal = 12.dp, vertical = 6.dp),
-            content = content
-        )
     }
 }
 
