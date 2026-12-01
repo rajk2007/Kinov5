@@ -3,6 +3,7 @@ package com.lagradost.cloudstream3.ui.home
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -11,6 +12,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -45,6 +47,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
@@ -54,6 +58,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -136,15 +141,17 @@ private fun HomeHeader(onSearchClick: () -> Unit) {
 }
 
 /**
- * V53: the auto-scroll banner is a horizontal CAROUSEL like the reference
- * design: ONE landscape 16:9 backdrop card, rounded 16dp, centred with
- * 24dp side margins while the neighbour cards peek in from both edges,
- * flipping automatically every 6s. NOTHING is drawn over the artwork —
- * the title lives in the backdrop key art itself, like the reference; the
- * ONLY indicator is the row of dots centred directly under the card: the
- * active page a wide white pill, the rest small dim circles. The image is
- * the TMDB backdrop at "original" quality (see the ViewModel); a tap
- * opens the title.
+ * V54: the carousel stays (V53 — landscape card, rounded 16dp, centred
+ * with 24dp side margins, neighbours peeking, auto-flip every 6s) but the
+ * card is TALLER now — 3:2 — and the art FITS instead of cropping, so
+ * the FULL backdrop always shows: a non-16:9 file letterboxes inside the
+ * card on KinoBackground (the exact page colour), so nothing ever reads
+ * as a band and nothing is ever cut off. The dots stay directly under
+ * the card. The details are BACK and sit BELOW the carousel now (V52
+ * drew them on the poster, V53 removed them): the current movie's NAME,
+ * YEAR, GENRE and RATING in curved frosted-glass chips (GlassChip,
+ * restored) that follow the movie on show. A tap on the card opens the
+ * title.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -175,11 +182,14 @@ private fun HeroBanner(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(top = 10.dp, bottom = 6.dp)
+            .padding(top = 10.dp, bottom = 12.dp)
     ) {
         // V53: the peek — 24dp side margins and 12dp between pages, so the
         // neighbour cards read from both edges exactly like the reference
-        // carousel. Each card is one rounded 16:9 landscape backdrop.
+        // carousel. V54: the card is TALLER (3:2) and the art FITS — the
+        // full backdrop always shows (non-16:9 art letterboxes on the
+        // card's KinoBackground, the exact page colour, so nothing is cut
+        // off and nothing reads as a band).
         HorizontalPager(
             state = pagerState,
             contentPadding = PaddingValues(horizontal = 24.dp),
@@ -190,19 +200,18 @@ private fun HeroBanner(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .aspectRatio(16f / 9f)
+                    .aspectRatio(3f / 2f)
                     .clip(RoundedCornerShape(16.dp))
+                    .background(KinoBackground)
                     .clickable { onMovieClick(item.movie) }
             ) {
-                // the TMDB backdrop art IS 16:9 — Crop only trims the rare
-                // non-16:9 "original" file. Nothing is drawn over the art.
                 AsyncImage(
                     model = ImageRequest.Builder(context)
                         .data(item.movie.backdrop_path ?: item.backdropUrl ?: "")
                         .crossfade(300)
                         .build(),
                     contentDescription = item.title,
-                    contentScale = ContentScale.Crop,
+                    contentScale = ContentScale.Fit,
                     modifier = Modifier.fillMaxSize()
                 )
             }
@@ -232,6 +241,96 @@ private fun HeroBanner(
                 }
             }
         }
+        // V54: the details are back — BELOW the carousel (V52 drew them on
+        // the poster), and they FOLLOW the movie on show. Each detail sits
+        // in its own curved frosted-glass chip re-blurring the very
+        // backdrop on show above, so the glass reads on any art.
+        val current = items[pagerState.currentPage % items.size]
+        val glassArt = current.movie.backdrop_path ?: current.backdropUrl
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 24.dp, end = 24.dp, top = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            GlassChip(glassArt, 18.dp) {
+                Text(
+                    current.title,
+                    color = Color.White,
+                    fontSize = 19.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 2
+                )
+            }
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                current.year?.let { year ->
+                    GlassChip(glassArt, 50.dp) {
+                        Text(year, color = Color.White.copy(alpha = 0.88f), fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+                current.genre?.let { genre ->
+                    GlassChip(glassArt, 50.dp) {
+                        Text(genre, color = Color.White.copy(alpha = 0.88f), fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+                current.rating?.let { rating ->
+                    GlassChip(glassArt, 50.dp) {
+                        Icon(Icons.Filled.Star, null, tint = Color(0xFFFFC53D), modifier = Modifier.size(13.dp))
+                        Text(
+                            "  $rating",
+                            color = Color.White.copy(alpha = 0.88f),
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+// V54 (GlassChip restored from V52): one curved frosted-glass chip for the
+// hero details. A page cannot blur what renders BEHIND a composable, so
+// the glass is honest about it: the SAME art is re-drawn inside the chip,
+// cropped to its bottom-left and blurred — under a dark tint, with a
+// bright curved rim on top. The blur needs Android 12 (API 31); older
+// devices keep the translucent chip without the blur.
+@Composable
+private fun GlassChip(
+    poster: Any?,
+    corner: Dp,
+    content: @Composable RowScope.() -> Unit
+) {
+    val context = LocalContext.current
+    Box(modifier = Modifier.clip(RoundedCornerShape(corner))) {
+        AsyncImage(
+            model = ImageRequest.Builder(context)
+                .data(poster ?: "")
+                .crossfade(200)
+                .build(),
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            alignment = Alignment.BottomStart,
+            modifier = Modifier
+                .matchParentSize()
+                .blur(14.dp)
+                .alpha(0.6f)
+        )
+        Box(
+            modifier = Modifier
+                .matchParentSize()
+                .background(Color(0x66000000))
+        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .border(0.8.dp, Color(0x73FFFFFF), RoundedCornerShape(corner))
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+            content = content
+        )
     }
 }
 

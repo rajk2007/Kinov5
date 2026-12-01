@@ -659,6 +659,10 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
     // "2x" hold badge never showed: the V49 sibling-hiding walk hid every
     // body child that is not the video or the bar — the badge pill joins
     // that whitelist.
+    // V54: the double tap no longer seeks — it PAUSES / RESUMES now (a
+    // "II"/"▶" pill shows it; the draggable seekbar is the only seeker
+    // again). Everything else is unchanged: single tap = bar, hold = 2x,
+    // swipes = volume/brightness, ⛶ = full-screen.
     private fun showTrailerEmbed(url: String): Boolean {
         val key = Regex("""(?:v=|youtu\.be/|embed/)([\w-]{11})""").find(url)
             ?.groupValues?.getOrNull(1) ?: return false
@@ -812,9 +816,9 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
                         if(bdt){clearTimeout(bdt);bdt=null}
                         if(bd){bd.style.opacity='0'}
                     }
-                    // V52 GESTURES (all on the video itself): single tap
-                    // toggles the bar, double tap (left/right half) seeks
-                    // -/+10 seconds, press-and-hold runs 2x, a vertical
+                    // V54 GESTURES (all on the video itself): single tap
+                    // toggles the bar, double tap PAUSES / RESUMES, press-
+                    // and-hold runs 2x, a vertical
                     // swipe sets volume (right half) or brightness (left
                     // half — a filter on the video; a page cannot touch the
                     // device backlight).
@@ -857,14 +861,9 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
                                 var now=Date.now();
                                 if(now-lastTap<300){
                                     lastTap=0;clearTimeout(tapTimer);
-                                    if(v&&v.duration){
-                                        if(downX<(window.innerWidth/2)){
-                                            v.currentTime=Math.max(0,(v.currentTime||0)-10);
-                                            badge('« 10 seconds','left',550);
-                                        }else{
-                                            v.currentTime=Math.min(v.duration,(v.currentTime||0)+10);
-                                            badge('10 seconds »','right',550);
-                                        }
+                                    if(v){
+                                        if(v.paused){v.play().catch(function(){});badge('▶','center',550)}
+                                        else{v.pause();badge('II','center',550)}
                                     }
                                 }else{
                                     lastTap=now;
