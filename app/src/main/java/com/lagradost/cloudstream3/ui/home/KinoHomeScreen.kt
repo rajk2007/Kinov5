@@ -284,7 +284,8 @@ private fun HeroBanner(
                     modifier = Modifier
                         .align(Alignment.Center)
                         .size(width = posterWidth, height = bandHeight)
-                        .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen) {
+                        .graphicsLayer {
+                            compositingStrategy = CompositingStrategy.Offscreen
                             translationY = pageOffset * 40.dp.toPx()
                         }
                         .drawWithCache {
@@ -292,20 +293,16 @@ private fun HeroBanner(
                             val w = size.width
                             val h = size.height
                             val horizontal = Brush.horizontalGradient(
-                                colorStops = listOf(
-                                    0f to Color.Transparent,
-                                    (feather / w) to Color.Black,
-                                    (1f - feather / w) to Color.Black,
-                                    1f to Color.Transparent
-                                )
+                                0f to Color.Transparent,
+                                (feather / w) to Color.Black,
+                                (1f - feather / w) to Color.Black,
+                                1f to Color.Transparent
                             )
                             val vertical = Brush.verticalGradient(
-                                colorStops = listOf(
-                                    0f to Color.Transparent,
-                                    (feather / h) to Color.Black,
-                                    (1f - feather / h) to Color.Black,
-                                    1f to Color.Transparent
-                                )
+                                0f to Color.Transparent,
+                                (feather / h) to Color.Black,
+                                (1f - feather / h) to Color.Black,
+                                1f to Color.Transparent
                             )
                             onDrawWithContent {
                                 drawContent()
