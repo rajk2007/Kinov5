@@ -6,6 +6,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -14,6 +15,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -62,6 +64,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -154,7 +157,8 @@ private fun HomeHeader(onSearchClick: () -> Unit) {
  * screen around the band — so there is no border-like brightness step
  * anywhere and no palette extraction at all. The flip is vertical
  * (VerticalPager). The NAME, YEAR, GENRE and RATING sit at the band's
- * bottom-LEFT corner (V51), over their own soft dark gradient; the only
+ * bottom-LEFT corner, each in its own curved frosted-glass chip (V52 —
+ * GlassChip re-draws the artwork inside the chip, blurred); the only
  * indicator is ONE slim progress bar at the bottom centre that fills over
  * the 6s dwell.
  */
@@ -229,7 +233,7 @@ private fun HeroBanner(
                         .alpha(0.55f)
                         .blur(40.dp)
                 )
-                // the centred vertical poster (3:4 now) — its own alpha
+                // the centred vertical poster (7:10 now) — its own alpha
                 // feathers away over the last 44dp of every edge, so the
                 // blurred backdrop shows through: no hard cut anywhere.
                 Box(
@@ -327,58 +331,50 @@ private fun HeroBanner(
                             )
                         )
                 )
-                // V51: the movie NAME + YEAR + GENRE + RATING sit at the
-                // hero's bottom-LEFT corner, over their own soft dark
-                // gradient so they read on any artwork.
+                // V52: the name and EVERY detail (year, genre, rating) sit
+                // at the hero's bottom-LEFT corner, each in its own curved
+                // frosted-glass chip — GlassChip re-draws the artwork
+                // inside the chip, blurred, so the glass reads on any
+                // artwork.
                 Column(
                     modifier = Modifier
                         .align(Alignment.BottomStart)
-                        .fillMaxWidth(0.66f)
-                        .background(
-                            Brush.verticalGradient(
-                                0f to Color.Transparent,
-                                0.35f to Color(0x8C000000),
-                                1f to Color(0xD9000000)
-                            )
-                        )
-                        .padding(start = 20.dp, end = 12.dp, top = 30.dp, bottom = 26.dp)
+                        .padding(start = 20.dp, end = 12.dp, bottom = 26.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text(
-                        item.title,
-                        color = Color.White,
-                        fontSize = 21.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 2
-                    )
+                    GlassChip(item.movie.poster_path ?: item.backdropUrl, 18.dp) {
+                        Text(
+                            item.title,
+                            color = Color.White,
+                            fontSize = 19.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 2
+                        )
+                    }
                     Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(top = 5.dp)
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        if (item.year != null) {
-                            Text(item.year, color = Color.White.copy(alpha = 0.72f), fontSize = 13.sp)
+                        item.year?.let { year ->
+                            GlassChip(item.movie.poster_path ?: item.backdropUrl, 50.dp) {
+                                Text(year, color = Color.White.copy(alpha = 0.88f), fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                            }
                         }
-                        if (item.year != null && (item.genre != null || item.rating != null)) {
-                            Text("   ·   ", color = Color.White.copy(alpha = 0.45f), fontSize = 13.sp)
+                        item.genre?.let { genre ->
+                            GlassChip(item.movie.poster_path ?: item.backdropUrl, 50.dp) {
+                                Text(genre, color = Color.White.copy(alpha = 0.88f), fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                            }
                         }
-                        if (item.genre != null) {
-                            Text(item.genre, color = Color.White.copy(alpha = 0.72f), fontSize = 13.sp)
-                        }
-                        if (item.rating != null && (item.year != null || item.genre != null)) {
-                            Text("   ·   ", color = Color.White.copy(alpha = 0.45f), fontSize = 13.sp)
-                        }
-                        if (item.rating != null) {
-                            Icon(
-                                Icons.Filled.Star,
-                                null,
-                                tint = Color(0xFFFFC53D),
-                                modifier = Modifier.size(13.dp)
-                            )
-                            Text(
-                                "  ${item.rating}",
-                                color = Color.White.copy(alpha = 0.85f),
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
+                        item.rating?.let { rating ->
+                            GlassChip(item.movie.poster_path ?: item.backdropUrl, 50.dp) {
+                                Icon(Icons.Filled.Star, null, tint = Color(0xFFFFC53D), modifier = Modifier.size(13.dp))
+                                Text(
+                                    "  $rating",
+                                    color = Color.White.copy(alpha = 0.88f),
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
                         }
                     }
                 }
@@ -408,6 +404,48 @@ private fun HeroBanner(
                 }
             }
         }
+    }
+}
+
+// V52: one curved frosted-glass chip for the hero details. A page cannot
+// blur what renders BEHIND a composable, so the glass is honest about it:
+// the SAME poster art is re-drawn inside the chip, cropped to its
+// bottom-left (the very corner the chips sit on) and blurred — under a
+// dark tint, with a bright curved rim on top. The blur needs Android 12
+// (API 31); older devices keep the translucent chip without the blur.
+@Composable
+private fun GlassChip(
+    poster: Any?,
+    corner: Dp,
+    content: @Composable RowScope.() -> Unit
+) {
+    val context = LocalContext.current
+    Box(modifier = Modifier.clip(RoundedCornerShape(corner))) {
+        AsyncImage(
+            model = ImageRequest.Builder(context)
+                .data(poster ?: "")
+                .crossfade(200)
+                .build(),
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            alignment = Alignment.BottomStart,
+            modifier = Modifier
+                .matchParentSize()
+                .blur(14.dp)
+                .alpha(0.6f)
+        )
+        Box(
+            modifier = Modifier
+                .matchParentSize()
+                .background(Color(0x66000000))
+        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .border(0.8.dp, Color(0x73FFFFFF), RoundedCornerShape(corner))
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+            content = content
+        )
     }
 }
 

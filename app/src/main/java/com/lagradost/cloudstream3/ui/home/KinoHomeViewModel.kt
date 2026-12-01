@@ -359,8 +359,20 @@ class KinoHomeViewModel : ViewModel() {
         10766 to "Soap", 10767 to "Talk", 10768 to "War & Politics"
     )
 
-    private fun prepareHeroBanner(content: List<MovieResult>): List<HeroBannerItem> =
-        content.filter { !it.backdrop_path.isNullOrBlank() }.take(6).map { movie ->
+    // V52: the banner is a NOW carousel — TMDB's daily trending still
+    // carries resurfaced older films (Kalki 2898 AD, a 2024 release, rode
+    // it in Dec 2026), and the Indian half is a popularity list where
+    // older hits loom large. So only titles released THIS year or last
+    // year make the banner; if that leaves too few, the unfiltered list
+    // stays (the banner must never go blank).
+    private fun prepareHeroBanner(content: List<MovieResult>): List<HeroBannerItem> {
+        val thisYear = today().take(4).toIntOrNull()
+        val fresh = if (thisYear == null) null else content.filter {
+            val year = (it.release_date ?: it.first_air_date)?.take(4)?.toIntOrNull()
+            year == null || year >= thisYear - 1
+        }
+        val picked = if (fresh != null && fresh.size >= 3) fresh else content
+        return picked.filter { !it.backdrop_path.isNullOrBlank() }.take(6).map { movie ->
             // V50: the hero poster is fetched at FULL-HD+ quality — TMDB
             // "original" (typically 2000x3000, comfortably past 1080p) —
             // instead of the w500 every section poster uses. Only these 6
@@ -377,6 +389,7 @@ class KinoHomeViewModel : ViewModel() {
                 genre = movie.genre_ids?.firstNotNullOfOrNull { tmdbGenres[it] }
             )
         }
+    }
 
     private fun isNetworkAvailable(): Boolean {
         val context = CloudStreamApp.context ?: return false

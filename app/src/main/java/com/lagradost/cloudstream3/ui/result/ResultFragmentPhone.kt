@@ -619,6 +619,16 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
     // stops for good once real playback has started (it used to re-read
     // the whole page text every 1.5s) and the periodic passes run half
     // as often.
+    // V52: the bar is built the moment the takeover starts (V51 built it
+    // only once a <video> appeared — hence "the buttons sometimes come
+    // and sometimes not") and it starts HIDDEN: a SINGLE TAP on the
+    // video brings it up, the next tap puts it away. Double tap (left/
+    // right half) seeks -/+10 seconds (the -10 button is gone — the
+    // double tap covers it), press-and-hold runs 2x, and a vertical
+    // swipe sets volume (right half) or brightness (left half — a
+    // filter on the video; a page cannot touch the device backlight).
+    // The seekbar is thinner, and our gesture code swallows the tap so
+    // YouTube's own handlers never see it.
     private fun showTrailerEmbed(url: String): Boolean {
         val key = Regex("""(?:v=|youtu\.be/|embed/)([\w-]{11})""").find(url)
             ?.groupValues?.getOrNull(1) ?: return false
@@ -680,17 +690,159 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
         val stripWatchPageChrome = """
             (function(){
                 try{
-                    var css='header,#header,#appbar-guide-menu,#appbar,#below,#comments,#comments-teaser,ytm-comments,ytm-comments-entry-point-header-renderer,ytm-comment-section-renderer,ytm-related-chips-slot-renderer,ytm-item-section-renderer,ytm-pivot-bar-renderer,ytm-watch-metadata-renderer,ytm-video-description-renderer,#related,footer{display:none !important}#player,#player-container,#movie_player{width:100vw !important;max-width:100vw !important}';
+                    var css='header,#header,#appbar-guide-menu,#appbar,#below,#comments,#comments-teaser,ytm-comments,ytm-comments-entry-point-header-renderer,ytm-comment-section-renderer,ytm-related-chips-slot-renderer,ytm-item-section-renderer,ytm-pivot-bar-renderer,ytm-watch-metadata-renderer,ytm-video-description-renderer,#related,footer{display:none !important}#player,#player-container,#movie_player{width:100vw !important;max-width:100vw !important}.kbrange{-webkit-appearance:none;appearance:none;background:transparent;flex:1;height:22px;margin:0;cursor:pointer}.kbrange::-webkit-slider-runnable-track{height:3px;background:rgba(255,255,255,0.28);border-radius:2px}.kbrange::-webkit-slider-thumb{-webkit-appearance:none;appearance:none;width:13px;height:13px;border-radius:50%;background:#E50914;margin-top:-5px}';
                     var st=document.createElement('style');st.textContent=css;document.documentElement.appendChild(st);
                     document.body.style.background='#000';
                     var lock=function(){try{document.body.style.overflow='hidden';window.scrollTo(0,0);}catch(e){}};
                     lock();setInterval(lock,2400);
+                    // V52 CONTROLS: the bar is built the moment the takeover
+                    // starts — V51 built it only once a <video> appeared, so
+                    // during the YouTube-logo load it was "sometimes there,
+                    // sometimes not". It starts HIDDEN: a single tap on the
+                    // video brings it up, the next tap puts it away. The
+                    // -10 button is gone (the double tap seeks both ways)
+                    // and the seekbar is thinner.
+                    var bar=null,v=null,vr=null,tlabel=null,playBtn=null,dragHold=false;
+                    bar=document.createElement('div');
+                    bar.style.cssText='position:fixed;left:0;right:0;bottom:0;z-index:2147483647;display:none;align-items:center;gap:12px;padding:8px 14px 14px;background:linear-gradient(to top,rgba(0,0,0,0.9),rgba(0,0,0,0));-webkit-user-select:none;user-select:none;font-family:sans-serif';
+                    function mkbtn(txt,fn){
+                        var b=document.createElement('div');
+                        b.textContent=txt;
+                        b.style.cssText='color:#fff;font-size:20px;font-weight:bold;line-height:1;padding:8px;cursor:pointer;text-shadow:0 1px 2px #000';
+                        b.onclick=function(e){e.stopPropagation();fn()};
+                        return b;
+                    }
+                    playBtn=mkbtn('II',function(){if(!v){return}if(v.paused){v.play().catch(function(){})}else{v.pause()}});
+                    var plus=mkbtn('+10s',function(){if(v){v.currentTime=Math.min((v.duration||0),(v.currentTime||0)+10)}});
+                    vr=document.createElement('input');
+                    vr.type='range';vr.min='0';vr.max='100';vr.step='0.1';vr.value='0';
+                    vr.className='kbrange';vr.style.cssText='flex:1;margin:0;cursor:pointer';
+                    tlabel=document.createElement('div');
+                    tlabel.style.cssText='color:#fff;font-size:12px;min-width:88px;text-align:right;text-shadow:0 1px 2px #000';
+                    bar.appendChild(playBtn);bar.appendChild(plus);bar.appendChild(vr);bar.appendChild(tlabel);
+                    document.body.appendChild(bar);
+                    vr.addEventListener('input',function(){
+                        if(v&&v.duration){v.currentTime=(parseFloat(vr.value)/100)*v.duration}
+                    });
+                    vr.addEventListener('pointerdown',function(){dragHold=true});
+                    vr.addEventListener('pointerup',function(){dragHold=false});
+                    vr.addEventListener('change',function(){dragHold=false});
+                    function fmt(s){
+                        s=Math.max(0,Math.floor(s||0));
+                        var m=Math.floor(s/60);
+                        return m+':'+('0'+(s%60)).slice(-2);
+                    }
+                    function sync(){
+                        if(!v||!bar){return}
+                        if(v.muted){v.muted=false}
+                        var t=v.paused?'▶':'II';
+                        if(playBtn.textContent!==t){playBtn.textContent=t}
+                        if(v.duration&&!dragHold){
+                            var val=String((v.currentTime/v.duration)*100);
+                            if(vr.value!==val){vr.value=val}
+                        }
+                        var lab=fmt(v.currentTime)+' / '+fmt(v.duration);
+                        if(tlabel.textContent!==lab){tlabel.textContent=lab}
+                    }
+                    setInterval(sync,250);
+                    // V52 BADGE: one transient hint pill — the double-tap
+                    // seek ripple, the 2x hold marker, the volume and
+                    // brightness levels.
+                    var bd=null,bdt=null;
+                    function badge(txt,pos,ms){
+                        if(!bd){
+                            bd=document.createElement('div');
+                            bd.style.cssText='position:fixed;top:50%;z-index:2147483647;background:rgba(0,0,0,0.72);color:#fff;font-size:15px;font-weight:bold;padding:10px 18px;border-radius:26px;font-family:sans-serif;pointer-events:none;opacity:0;transition:opacity 0.15s;-webkit-user-select:none;user-select:none';
+                            document.body.appendChild(bd);
+                        }
+                        if(bdt){clearTimeout(bdt);bdt=null}
+                        bd.textContent=txt;
+                        bd.style.left=(pos==='left')?'10%':(pos==='right'?'auto':'50%');
+                        bd.style.right=(pos==='right')?'10%':'auto';
+                        bd.style.transform='translateY(-50%)'+(pos==='center'?' translateX(-50%)':'');
+                        bd.style.opacity='1';
+                        if(ms){bdt=setTimeout(function(){if(bd){bd.style.opacity='0'}},ms)}
+                    }
+                    function badgeSoon(ms){
+                        if(bdt){clearTimeout(bdt)}
+                        bdt=setTimeout(function(){if(bd){bd.style.opacity='0'}},ms);
+                    }
+                    function badgeHide(){
+                        if(bdt){clearTimeout(bdt);bdt=null}
+                        if(bd){bd.style.opacity='0'}
+                    }
+                    // V52 GESTURES (all on the video itself): single tap
+                    // toggles the bar, double tap (left/right half) seeks
+                    // -/+10 seconds, press-and-hold runs 2x, a vertical
+                    // swipe sets volume (right half) or brightness (left
+                    // half — a filter on the video; a page cannot touch the
+                    // device backlight).
+                    var lastTap=0,tapTimer=null,downX=0,downY=0,downT=0,moved=false,holding=false,swiped=false,holdTimer=null,brt=1.0,startVol=1.0,startBrt=1.0;
+                    function attachGestures(el){
+                        el.addEventListener('pointerdown',function(e){
+                            try{e.preventDefault()}catch(_){}
+                            downX=e.clientX;downY=e.clientY;downT=Date.now();
+                            moved=false;holding=false;swiped=false;
+                            holdTimer=setTimeout(function(){holding=true;if(v){v.playbackRate=2.0}badge('2x','center',0)},350);
+                        });
+                        el.addEventListener('pointermove',function(e){
+                            if(!downT||holding||!v){return}
+                            var dx=e.clientX-downX,dy=e.clientY-downY;
+                            if(!moved){
+                                if(Math.abs(dx)<12&&Math.abs(dy)<12){return}
+                                moved=true;clearTimeout(holdTimer);
+                            }
+                            if(Math.abs(dy)<=Math.abs(dx)){return}
+                            if(!swiped){swiped=true;startVol=v.volume;startBrt=brt}
+                            var step=dy/((window.innerHeight||1)*0.55);
+                            if(downX<(window.innerWidth/2)){
+                                brt=Math.min(1,Math.max(0.2,startBrt-step));
+                                v.style.filter='brightness('+brt.toFixed(2)+')';
+                                badge('BRIGHTNESS '+Math.round(brt*100)+'%','center',0);
+                            }else{
+                                var vol=Math.min(1,Math.max(0,startVol-step));
+                                v.volume=vol;v.muted=false;
+                                badge('VOLUME '+Math.round(vol*100)+'%','center',0);
+                            }
+                        });
+                        function release(e,iscancel){
+                            clearTimeout(holdTimer);
+                            if(holding){
+                                holding=false;if(v){v.playbackRate=1.0}
+                                badgeHide();
+                            }else if(moved){
+                                if(swiped){badgeSoon(600)}
+                            }else if(!iscancel){
+                                var now=Date.now();
+                                if(now-lastTap<300){
+                                    lastTap=0;clearTimeout(tapTimer);
+                                    if(v&&v.duration){
+                                        if(downX<(window.innerWidth/2)){
+                                            v.currentTime=Math.max(0,(v.currentTime||0)-10);
+                                            badge('« 10 seconds','left',550);
+                                        }else{
+                                            v.currentTime=Math.min(v.duration,(v.currentTime||0)+10);
+                                            badge('10 seconds »','right',550);
+                                        }
+                                    }
+                                }else{
+                                    lastTap=now;
+                                    tapTimer=setTimeout(function(){
+                                        if(bar){bar.style.display=(bar.style.display==='none')?'flex':'none'}
+                                    },320);
+                                }
+                            }
+                            downT=0;
+                        }
+                        el.addEventListener('pointerup',function(e){release(e,false)});
+                        el.addEventListener('pointercancel',function(e){release(e,true)});
+                        el.addEventListener('pointerleave',function(e){release(e,true)});
+                    }
                     // V50 SIZE: the <video> itself is re-parented to the
                     // body and pinned to the WHOLE WebView — the full
                     // poster area, full screen width — whatever layout
                     // YouTube serves. object-fit:contain keeps the 16:9
                     // frame with no crop; stale videos stay hidden.
-                    var bar=null,v=null,vr=null,tlabel=null,playBtn=null,dragHold=false;
                     function pin(){
                         var el=document.querySelector('video');
                         if(!el){return}
@@ -698,71 +850,19 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
                             var others=document.querySelectorAll('video');
                             for(var i=0;i<others.length;i++){if(others[i]!==el){others[i].style.display='none'}}
                             v=el;
-                            el.style.cssText='position:fixed!important;left:0!important;top:0!important;width:100vw!important;height:100vh!important;object-fit:contain!important;background:#000!important;z-index:2147483646';
+                            el.style.cssText='position:fixed!important;left:0!important;top:0!important;width:100vw!important;height:100vh!important;object-fit:contain!important;background:#000!important;z-index:2147483646;touch-action:none;-webkit-user-select:none;user-select:none';
                             // V51: unmute HERE — YouTube autoplays muted and
                             // its own "Tap to unmute" button dies with the
                             // hidden player chrome.
                             el.muted=false;el.volume=1.0;
-                            // V51: NO tap-to-pause handler — a stray tap must
-                            // not stop the trailer; the pause BUTTON is the
-                            // only thing that pauses.
+                            // V52: swallow the click — YouTube's own
+                            // document-level handlers must never see our
+                            // taps; the gesture code above owns them.
+                            el.addEventListener('click',function(e){e.stopPropagation()},true);
                             document.body.appendChild(el);
+                            attachGestures(el);
                             if(el.paused){el.play().catch(function(){})}
                         }
-                        if(bar){return}
-                        // V51 CONTROLS: our own bar — YouTube's mobile
-                        // controls never render in a WebView. Pause/
-                        // resume, -10s / +10s skips and a draggable red
-                        // seekbar with a time label. The bar is ALWAYS
-                        // visible (V50's 3s auto-hide read like the
-                        // controls vanishing) and only the buttons act —
-                        // tapping the video itself does nothing.
-                        bar=document.createElement('div');
-                        bar.style.cssText='position:fixed;left:0;right:0;bottom:0;z-index:2147483647;display:flex;align-items:center;gap:12px;padding:8px 14px 14px;background:linear-gradient(to top,rgba(0,0,0,0.9),rgba(0,0,0,0));-webkit-user-select:none;user-select:none;font-family:sans-serif';
-                        function mkbtn(txt,fn){
-                            var b=document.createElement('div');
-                            b.textContent=txt;
-                            b.style.cssText='color:#fff;font-size:20px;font-weight:bold;line-height:1;padding:8px;cursor:pointer;text-shadow:0 1px 2px #000';
-                            b.onclick=function(e){e.stopPropagation();fn()};
-                            return b;
-                        }
-                        var minus=mkbtn('-10s',function(){if(v){v.currentTime=Math.max(0,(v.currentTime||0)-10)}});
-                        playBtn=mkbtn('II',function(){if(!v){return}if(v.paused){v.play().catch(function(){})}else{v.pause()}});
-                        var plus=mkbtn('+10s',function(){if(v){v.currentTime=Math.min((v.duration||0),(v.currentTime||0)+10)}});
-                        vr=document.createElement('input');
-                        vr.type='range';vr.min='0';vr.max='100';vr.step='0.1';vr.value='0';
-                        vr.style.cssText='flex:1;accent-color:#E50914;height:28px;margin:0;cursor:pointer';
-                        tlabel=document.createElement('div');
-                        tlabel.style.cssText='color:#fff;font-size:12px;min-width:88px;text-align:right;text-shadow:0 1px 2px #000';
-                        bar.appendChild(minus);bar.appendChild(playBtn);bar.appendChild(vr);bar.appendChild(tlabel);
-                        document.body.appendChild(bar);
-                        vr.addEventListener('input',function(){
-                            if(v&&v.duration){v.currentTime=(parseFloat(vr.value)/100)*v.duration}
-                        });
-                        vr.addEventListener('pointerdown',function(){dragHold=true});
-                        vr.addEventListener('pointerup',function(){dragHold=false});
-                        vr.addEventListener('change',function(){dragHold=false});
-                        function fmt(s){
-                            s=Math.max(0,Math.floor(s||0));
-                            var m=Math.floor(s/60);
-                            return m+':'+('0'+(s%60)).slice(-2);
-                        }
-                        function sync(){
-                            if(!v||!bar){return}
-                            // V51: keep the sound on (YouTube can re-mute)
-                            // and only write DOM that actually changed —
-                            // less churn, no lag.
-                            if(v.muted){v.muted=false;v.volume=1.0}
-                            var t=v.paused?'▶':'II';
-                            if(playBtn.textContent!==t){playBtn.textContent=t}
-                            if(v.duration&&!dragHold){
-                                var val=String((v.currentTime/v.duration)*100);
-                                if(vr.value!==val){vr.value=val}
-                            }
-                            var lab=fmt(v.currentTime)+' / '+fmt(v.duration);
-                            if(tlabel.textContent!==lab){tlabel.textContent=lab}
-                        }
-                        setInterval(sync,250);
                     }
                     pin();setInterval(pin,900);
                     // V49 sibling-hiding walk, still from the PLAYER ROOT
