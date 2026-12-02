@@ -20,6 +20,8 @@ import androidx.core.content.ContextCompat
 import com.lagradost.cloudstream3.R
 import com.lagradost.cloudstream3.databinding.PlayerSheetTracksBinding
 import com.lagradost.cloudstream3.ui.result.displayLinkName
+import com.lagradost.cloudstream3.ui.result.kdesaLanguageLabel
+import com.lagradost.cloudstream3.ui.result.parseKdesaLanguage
 import com.lagradost.cloudstream3.utils.SubtitleHelper.fromTagToEnglishLanguageName
 import kotlin.math.roundToInt
 
@@ -127,17 +129,24 @@ class KinoTrackSheetDialog(
         binding.subtitleActions.visibility = View.GONE
         binding.sheetContent.removeAllViews()
 
-        binding.sheetContent.addView(sectionLabel("Audio languages"))
+        // V58: the source rows say WHO they are — "BigBang", "Vexon",
+        // "Orion · Hindi". Before, BigBang AND Vexon both collapsed to
+        // "Original" (two identical rows — the user had to guess that the
+        // second one was the multi-language Vexon stream). They are also
+        // ordered like the download sheet now: Vexon first (its stream is
+        // the one with the many language tracks), then Orion, then
+        // BigBang, then the rest.
+        binding.sheetContent.addView(sectionLabel("Video sources"))
 
         if (sources.isEmpty() && audioTracks.size <= 1) {
             addRow("Default audio", R.drawable.ic_baseline_audiotrack_24, true) {}
         }
 
         val selectedSourceKey = selectedSource?.let { it.first?.url ?: it.second?.uri?.toString() }
-        sources.forEach { source ->
+        sources.sortedBy { sourceTier(it.first?.name ?: it.second?.name) }.forEach { source ->
             val link = source.first
             val name = link?.name ?: source.second?.name ?: context.getString(R.string.video_source)
-            val label = displayLinkName(name)
+            val label = sourceLabel(name)
             val sourceKey = source.first?.url ?: source.second?.uri?.toString()
             addRow(label, R.drawable.ic_baseline_audiotrack_24, sourceKey == selectedSourceKey) {
                 it.performHapticFeedback(android.view.HapticFeedbackConstants.CONTEXT_CLICK)
@@ -358,6 +367,27 @@ class KinoTrackSheetDialog(
         if (selected) setColor(red) else { setColor(Color.TRANSPARENT); setStroke(dp(1), gray) }
     }
 
+    /** V58: the source rows' order — Vexon first, then Orion, then the
+     *  original-language providers (BigBang), then everything else. */
+    private fun sourceTier(name: String?): Int = when {
+        name?.contains("Vexon", ignoreCase = true) == true -> 0
+        name?.contains("Orion", ignoreCase = true) == true -> 1
+        kdesaLanguageLabel(name ?: "") != null -> 2
+        else -> 3
+    }
+
+    /** V58: a source row says WHO the source is — "BigBang", "Vexon",
+     *  "Orion · Hindi" — instead of every provider collapsing to "Original". */
+    private fun sourceLabel(name: String): String = when {
+        name.contains("Vexon", ignoreCase = true) -> "Vexon"
+        name.contains("BigBang", ignoreCase = true) -> "BigBang"
+        name.contains("Orion", ignoreCase = true) -> {
+            val language = parseKdesaLanguage(name)
+            if (language.isNullOrBlank()) "Orion" else "Orion · $language"
+        }
+        else -> displayLinkName(name).takeIf { it.isNotBlank() } ?: name
+    }
+
     /** V36: maps a raw audio track language/label to a real language name; junk
      *  names ("Vela", "BigBang", "Vexon") collapse to per-track "Audio N" labels. */
     private fun normalizeAudioLanguage(language: String?, label: String?, index: Int): String {
@@ -379,11 +409,11 @@ class KinoTrackSheetDialog(
     }
 
     private fun audioLabel(track: AudioTrack, index: Int = 0): String {
-        // V36: normalize the raw HLS LANGUAGE/NAME attribute; junk names collapse to
-        // "Audio 1"/"Audio 2" instead of leaking provider words.
-        val language = normalizeAudioLanguage(track.language, track.label, index)
-        val channels = when (track.channelCount) { 1 -> "Mono"; 2 -> "Stereo"; 6 -> "5.1"; 8 -> "7.1"; else -> "" }
-        return listOf(language, channels, track.sampleMimeType?.substringAfter('/')?.uppercase().orEmpty()).filter { it.isNotBlank() }.joinToString(" • ")
+        // V58: ONLY the language. The old label joined the channels and
+        // codec after the language, and the user read exactly that junk
+        // off the rows — the channels and codec are noise, so the row is
+        // just the language now ("Hindi", "Kannada", "Malayalam", ...).
+        return normalizeAudioLanguage(track.language, track.label, index)
     }
 
     private fun videoLabel(track: VideoTrack): String = track.label ?: track.height?.takeIf { it > 0 }?.let { "${it}p" } ?: "Auto"

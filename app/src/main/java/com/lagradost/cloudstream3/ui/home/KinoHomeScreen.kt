@@ -147,7 +147,7 @@ private fun HomeHeader(onSearchClick: () -> Unit) {
  * into the Kino black page background (a vertical scrim: fully Kino
  * black at both edges, clear through the middle), so the header melts
  * into the page instead of reading as a floating card. The banner
- * stays 40% of the screen tall (V56) with the art cropping to fill.
+ * stays 47% of the screen tall (V56/V58) with the art cropping to fill.
  * The details stay ON the art: the current movie's NAME, YEAR, GENRE
  * and RATING in curved frosted-glass chips (GlassChip) pinned to the
  * banner's BOTTOM-LEFT corner, following the movie on show. Auto-flip
@@ -180,10 +180,11 @@ private fun HeroBanner(
         }
     }
     val context = LocalContext.current
-    // V56: the banner is 40% of the screen tall now — the 3:2 card read
-    // as too small. fillMaxHeight cannot be used here (the home column
-    // scrolls), so the height comes from the screen configuration.
-    val bannerHeight = (LocalConfiguration.current.screenHeightDp * 0.4f).dp
+    // V56: the banner is a real share of the screen now. fillMaxHeight
+    // cannot be used here (the home column scrolls), so the height comes
+    // from the screen configuration. V58: 47% — the user found 40% still
+    // too small for the full-bleed fading header.
+    val bannerHeight = (LocalConfiguration.current.screenHeightDp * 0.47f).dp
     Column(
         modifier = Modifier
             .fillMaxWidth()
