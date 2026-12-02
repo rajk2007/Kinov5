@@ -421,8 +421,13 @@ suspend fun enrichKdesaFromTmdb(loadResponse: LoadResponse): LoadResponse {
         // V61: fill the cast from TMDB when there is none, AND when the
         // provider's cast has no images (CNC Verse sends names only) —
         // TMDB's image cast replaces the name-only list.
-        if (loadResponse.actors.isNullOrEmpty() ||
-            loadResponse.actors.none { !it.actor.image.isNullOrBlank() }) {
+        // V61.1: read actors ONCE into a local. LoadResponse.actors is a
+        // `var`, so the `||` short-circuit cannot smart-cast the second
+        // read of loadResponse.actors (it could be mutated concurrently) —
+        // that broke the V61 build. A local val is stable for smart-cast.
+        val currentActors = loadResponse.actors
+        if (currentActors.isNullOrEmpty() ||
+            currentActors.none { !it.actor.image.isNullOrBlank() }) {
             val cast = enrichment.credits?.cast.orEmpty()
                 .filter { !it.name.isNullOrBlank() }
                 .take(20)
