@@ -220,6 +220,44 @@ object QualityProbe {
     )
     private val audioLanguageCache = ConcurrentHashMap<String, List<String>>()
 
+    // V57: the language words the manifests really use. A track NAME is
+    // "Hindi Stereo MP4A-LATM" — the tab must read "Hindi", not carry the
+    // channels and codec along.
+    private val manifestLanguageWords = listOf(
+        "original", "hindi", "english", "telugu", "tamil", "malayalam", "kannada",
+        "bengali", "marathi", "gujarati", "punjabi", "urdu", "arabic", "french",
+        "german", "spanish", "japanese", "korean", "chinese", "russian", "italian",
+        "portuguese", "turkish", "thai", "indonesian",
+    )
+
+    /**
+     * V57: a manifest audio-track NAME ("Hindi Stereo MP4A-LATM",
+     * "Tamil. Stereo MPAA-I ATM") -> just the language ("Hindi",
+     * "Tamil"). The first word is the language on these manifests; any
+     * other word still sheds the channel/codec junk that follows it.
+     */
+    private fun cleanAudioTrackLanguage(name: String): String? {
+        val cleaned = name.trim()
+        val firstWord = cleaned.split(Regex("""[\s.,·:;()\[\]/-]+""")).firstOrNull { it.isNotBlank() }
+        val firstLower = firstWord?.lowercase()
+        if (firstLower == null || firstLower == "auto" || firstLower == "und") return null
+        if (firstLower in setOf("stereo", "mono", "surround", "aac", "mp4a", "mpaa", "track", "audio")) return null
+        if (firstLower in manifestLanguageWords) {
+            return firstLower.replaceFirstChar { it.uppercaseChar() }
+        }
+        // the language word can sit deeper in the track name
+        manifestLanguageWords.firstOrNull { word ->
+            Regex("""\b$word\b""", RegexOption.IGNORE_CASE).containsMatchIn(cleaned)
+        }?.let { return it.replaceFirstChar { it.uppercaseChar() } }
+        // unknown language: cut before the channel/codec junk that follows
+        val junk = Regex(
+            """\s+(?:stereo|mono|surround|5\.1|7\.1|2\.0|aac|mp4a|mpaa|latm|atm|ac-?3|e-?ac-?3|audio|track)\b""",
+            RegexOption.IGNORE_CASE
+        )
+        junk.find(cleaned)?.let { return cleaned.take(it.range.first).trim(' ', '.', ',', '·', '-', ':', ';') }
+        return cleaned.takeIf { it.isNotBlank() }
+    }
+
     /**
      * V56: the languages a multi-audio stream (KDesa's Vexon link)
      * really carries, read from its HLS master playlist's audio tracks
@@ -248,8 +286,8 @@ object QualityProbe {
                         val byTag = tag?.let {
                             isoTagNames[it] ?: SubtitleHelper.fromTagToEnglishLanguageName(it)
                         }
-                        val byName = name?.replaceFirstChar { it.uppercase() }
-                            ?.takeIf { it.isNotBlank() && !it.equals("auto", true) && !it.equals("und", true) }
+                        // V57: "Hindi Stereo MP4A-LATM" must read "Hindi".
+                        val byName = name?.let { cleanAudioTrackLanguage(it) }
                         byTag ?: byName
                     }
                     .distinct()

@@ -141,15 +141,18 @@ private fun HomeHeader(onSearchClick: () -> Unit) {
 }
 
 /**
- * V56: the banner is BIG now — 40% of the screen tall (V55's 3:2 card
- * read as too small) — and still ONE SOLID RECTANGLE: the art CROPS to
- * fill the whole card, so the poster stays big and fully visible with
- * no bands. The details stay ON the art: the current movie's NAME,
- * YEAR, GENRE and RATING in curved frosted-glass chips (GlassChip)
- * pinned to the banner's BOTTOM-LEFT corner, following the movie on
- * show. The carousel itself is unchanged: rounded 16dp, centred with
- * 24dp side margins, neighbours peeking, auto-flip every 6s, white-pill
- * dots directly under the card. A tap on the card opens the title.
+ * V57: the header is FULL-BLEED like the details screen poster — the
+ * art covers the whole width, LEFT TO RIGHT, with no side margins, no
+ * rounded corners, and the banner's TOP and BOTTOM edges FADE AWAY
+ * into the Kino black page background (a vertical scrim: fully Kino
+ * black at both edges, clear through the middle), so the header melts
+ * into the page instead of reading as a floating card. The banner
+ * stays 40% of the screen tall (V56) with the art cropping to fill.
+ * The details stay ON the art: the current movie's NAME, YEAR, GENRE
+ * and RATING in curved frosted-glass chips (GlassChip) pinned to the
+ * banner's BOTTOM-LEFT corner, following the movie on show. Auto-flip
+ * every 6s, white-pill dots directly under the banner. A tap on the
+ * banner opens the title.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -186,15 +189,15 @@ private fun HeroBanner(
             .fillMaxWidth()
             .padding(top = 10.dp, bottom = 12.dp)
     ) {
-        // V53: the peek — 24dp side margins and 12dp between pages, so the
-        // neighbour cards read from both edges exactly like the reference
-        // carousel. V55: the art CROPS to fill the whole 3:2 card — one
-        // solid rectangle, no letterbox bands.
+        // V57: FULL-BLEED like the details screen poster — the art covers
+        // the whole width, left to right, with NO side margins, no gaps
+        // between pages, no rounded corners, and the banner's TOP and
+        // BOTTOM edges fade away into the Kino black page background
+        // (the scrim is inside each page), so the header melts into the
+        // page instead of reading as a floating card.
         Box {
             HorizontalPager(
                 state = pagerState,
-                contentPadding = PaddingValues(horizontal = 24.dp),
-                pageSpacing = 12.dp,
                 modifier = Modifier.fillMaxWidth()
             ) { page ->
                 val item = items[page % items.size]
@@ -202,7 +205,6 @@ private fun HeroBanner(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(bannerHeight)
-                        .clip(RoundedCornerShape(16.dp))
                         .background(KinoBackground)
                         .clickable { onMovieClick(item.movie) }
                 ) {
@@ -215,10 +217,30 @@ private fun HeroBanner(
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()
                     )
+                    // V57: the fade scrim, exactly the details screen
+                    // poster's fade: fully Kino black at the very top and
+                    // bottom edges, clear through the middle third — the
+                    // art blends into the page above and below, and the
+                    // bottom-left chips keep their contrast.
+                    Box(
+                        modifier = Modifier
+                            .matchParentSize()
+                            .background(
+                                Brush.verticalGradient(
+                                    colorStops = arrayOf(
+                                        0.0f to KinoBackground,
+                                        0.30f to Color.Transparent,
+                                        0.70f to Color.Transparent,
+                                        1.0f to KinoBackground,
+                                    )
+                                )
+                            )
+                    )
                 }
             }
             // V55: the details are ON the banner now, pinned to its
-            // BOTTOM-LEFT corner (36dp in = 12dp inside the settled card):
+            // BOTTOM-LEFT corner (V57: 20dp screen margin — the details
+            // screen's content margin — now that the banner is full-bleed):
             // the name chip above the year/genre/rating row, each chip a
             // curved frosted-glass re-blurring the very art beneath it,
             // and they FOLLOW the movie on show.
@@ -227,7 +249,7 @@ private fun HeroBanner(
             Column(
                 modifier = Modifier
                     .align(Alignment.BottomStart)
-                    .padding(start = 36.dp, end = 36.dp, bottom = 12.dp),
+                    .padding(start = 20.dp, end = 20.dp, bottom = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 GlassChip(glassArt, 18.dp) {

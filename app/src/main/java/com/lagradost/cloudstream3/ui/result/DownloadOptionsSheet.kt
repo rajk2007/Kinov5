@@ -279,9 +279,9 @@ fun DownloadOptionsSheet(
     // (the quality probe already fetches it) and expand the link into
     // ONE ROW PER LANGUAGE, so the sheet shows every language Vexon
     // really has — exactly like the original app's player track list.
-    // A Vexon "Telugu" track merges with BigBang's original-language
-    // row; links whose manifest cannot be read fall back to the old
-    // single original-language row.
+    // A Vexon "Original" track is re-keyed onto the original-language row
+    // (ONE such tab, merged with BigBang); links whose manifest cannot be
+    // read fall back to the old single original-language row.
     var multiAudioLanguages by remember(links) { mutableStateOf<Map<ExtractorLink, List<String>>>(emptyMap()) }
     LaunchedEffect(links) {
         normalized.filter { it.name.contains("Vexon", ignoreCase = true) }.forEach { link ->
@@ -292,19 +292,45 @@ fun DownloadOptionsSheet(
     // V53: re-keyed on originalLanguage so the chips relabel when the TMDB
     // lookup resolves after the sheet opened. V56: re-keyed on
     // multiAudioLanguages too, so the Vexon language tabs appear as soon
-    // as its manifest has been read.
+    // as its manifest has been read. V57: the tab ORDER is the user's
+    // source priority — Vexon's own languages first, then Orion's (its
+    // language is in the link name), then the original-language row
+    // (BigBang, plus Vexon's "Original" track), and the pure
+    // single-language rows last; alphabetical inside each tier. An
+    // ordered map keeps that order in the tab row, and the FIRST tab is
+    // selected on open, so the Vexon languages are right there — the
+    // user never has to tap anything to find them.
     val groupedLinks = remember(normalized, originalLanguage, multiAudioLanguages) {
+        data class Row(val key: String, val link: ExtractorLink, val tier: Int)
+        fun tierForName(name: String): Int = when {
+            name.contains("Orion", ignoreCase = true) -> 1
+            kdesaLanguageLabel(name) != null -> 2
+            else -> 3
+        }
         val rows = normalized.flatMap { link ->
             val trackLanguages = multiAudioLanguages[link]
             if (trackLanguages.isNullOrEmpty()) {
-                listOf(link.languageKey(originalLanguage) to link)
+                listOf(Row(link.languageKey(originalLanguage), link, tierForName(link.name)))
             } else {
-                trackLanguages.map { lang -> lang to link }
+                trackLanguages.map { lang ->
+                    if (lang.equals("Original", ignoreCase = true)) {
+                        Row(link.languageKey(originalLanguage), link, 2)
+                    } else {
+                        Row(lang, link, 0)
+                    }
+                }
             }
         }
-        rows.groupBy({ it.first }, { it.second })
-            .mapValues { (_, group) -> group.distinctBy { it.url }.sortedByDescending { it.effectiveQuality() } }
-            .toSortedMap(String.CASE_INSENSITIVE_ORDER)
+        rows.groupBy({ it.key }, { it })
+            .map { (key, group) -> key to group }
+            .sortedWith(
+                compareBy(
+                    { (_, group) -> group.minOf { it.tier } },
+                    { (key, _) -> key.lowercase() }
+                )
+            )
+            .map { (key, group) -> key to group.map { it.link }.distinctBy { it.url }.sortedByDescending { it.effectiveQuality() } }
+            .toMap()
     }
     val languages = groupedLinks.keys.toList()
     var selectedLanguage by remember(languages) { mutableStateOf(languages.firstOrNull() ?: "") }
