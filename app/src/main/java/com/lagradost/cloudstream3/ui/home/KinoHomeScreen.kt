@@ -141,18 +141,18 @@ private fun HomeHeader(onSearchClick: () -> Unit) {
 }
 
 /**
- * V57: the header is FULL-BLEED like the details screen poster — the
- * art covers the whole width, LEFT TO RIGHT, with no side margins, no
- * rounded corners, and the banner's TOP and BOTTOM edges FADE AWAY
- * into the Kino black page background (a vertical scrim: fully Kino
- * black at both edges, clear through the middle), so the header melts
- * into the page instead of reading as a floating card. The banner
- * stays 47% of the screen tall (V56/V58) with the art cropping to fill.
- * The details stay ON the art: the current movie's NAME, YEAR, GENRE
+ * V57/V60: the header is FULL-BLEED — no side margins, no rounded
+ * corners — and the banner's TOP and BOTTOM edges FADE AWAY into the
+ * Kino black page background (a vertical scrim: fully Kino black at
+ * both edges, clear through the middle). V60: the header shows the
+ * SAME POSTER the section rows use (movie.poster_path), at the SAME
+ * RATIO (the sections' 112x164 card = 2:3) — ContentScale.Fit never
+ * crops, the whole poster fits centered at its own ratio, and the
+ * banner grew to 62% of the screen so the poster is not small. The
+ * details stay ON the banner: the current movie's NAME, YEAR, GENRE
  * and RATING in curved frosted-glass chips (GlassChip) pinned to the
- * banner's BOTTOM-LEFT corner, following the movie on show. Auto-flip
- * every 6s, white-pill dots directly under the banner. A tap on the
- * banner opens the title.
+ * BOTTOM-LEFT corner, following the movie on show. Auto-flip every
+ * 6s, white-pill dots directly under the banner. A tap opens it.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -182,9 +182,10 @@ private fun HeroBanner(
     val context = LocalContext.current
     // V56: the banner is a real share of the screen now. fillMaxHeight
     // cannot be used here (the home column scrolls), so the height comes
-    // from the screen configuration. V58: 47% — the user found 40% still
-    // too small for the full-bleed fading header.
-    val bannerHeight = (LocalConfiguration.current.screenHeightDp * 0.47f).dp
+    // from the screen configuration. V60: 62% — the header shows the
+    // section poster at its own 2:3 ratio now, and a poster that big
+    // needs the extra height (the user said the header may grow).
+    val bannerHeight = (LocalConfiguration.current.screenHeightDp * 0.62f).dp
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -209,13 +210,18 @@ private fun HeroBanner(
                         .background(KinoBackground)
                         .clickable { onMovieClick(item.movie) }
                 ) {
+                    // V60: the SAME POSTER the section rows use, at the
+                    // SAME RATIO (the sections' 112x164 card = 2:3) — Fit
+                    // never crops, so the whole poster fits at its own
+                    // ratio, centered, with the Kino black page and the
+                    // top and bottom fades around it.
                     AsyncImage(
                         model = ImageRequest.Builder(context)
-                            .data(item.movie.backdrop_path ?: item.backdropUrl ?: "")
+                            .data(item.movie.poster_path ?: item.backdropUrl ?: "")
                             .crossfade(300)
                             .build(),
                         contentDescription = item.title,
-                        contentScale = ContentScale.Crop,
+                        contentScale = ContentScale.Fit,
                         modifier = Modifier.fillMaxSize()
                     )
                     // V57: the fade scrim, exactly the details screen
@@ -246,7 +252,8 @@ private fun HeroBanner(
             // curved frosted-glass re-blurring the very art beneath it,
             // and they FOLLOW the movie on show.
             val current = items[pagerState.currentPage % items.size]
-            val glassArt = current.movie.backdrop_path ?: current.backdropUrl
+            // V60: the chips blur the poster now — the same art the header shows.
+            val glassArt = current.movie.poster_path ?: current.backdropUrl
             Column(
                 modifier = Modifier
                     .align(Alignment.BottomStart)

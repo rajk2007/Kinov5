@@ -106,9 +106,21 @@ fun filterKdesaLinks(links: List<ExtractorLink>): List<ExtractorLink> {
  * Everything else (the Vela/Atlas/Evion/Selfhost/Titan/Lyra mirrors)
  * is dropped.
  */
+/** V60: the studio provider names CNC Verse labels its sources with
+ *  (verified against the plugin's dex: "Netflix", "Prime Video",
+ *  "Hotstar", "Disney"). Their links carry no language in the name —
+ *  the languages live in the stream's audio tracks, exactly like
+ *  Vexon's did. */
+val cncProviderNames = listOf("Netflix", "Prime Video", "Hotstar", "Disney")
+
+fun isCncProviderName(name: String?): Boolean =
+    cncProviderNames.any { name?.contains(it, ignoreCase = true) == true }
+
 fun isKinoAllowedSource(name: String?): Boolean {
     if (name.isNullOrBlank()) return true // keep untitled rows (e.g. local files)
     val n = name.trim()
+    // V60: CNC Verse's studio sources.
+    if (isCncProviderName(n)) return true
     if (n.contains("Vexon", ignoreCase = true)) return true
     if (n.contains("Orion", ignoreCase = true)) return true
     if (n.equals("BigBang", ignoreCase = true)) return true
@@ -295,7 +307,12 @@ fun DownloadOptionsSheet(
     // read fall back to the old single original-language row.
     var multiAudioLanguages by remember(links) { mutableStateOf<Map<ExtractorLink, List<String>>>(emptyMap()) }
     LaunchedEffect(links) {
-        normalized.filter { it.name.contains("Vexon", ignoreCase = true) }.forEach { link ->
+        // V60: EVERY link is probed now, not just Vexon-named ones — CNC
+        // Verse's sources ("Netflix", "Prime Video", "Hotstar", "Disney")
+        // carry their languages in the stream's audio tracks exactly like
+        // Vexon did. Single-audio manifests return nothing and keep their
+        // plain row; the probe fails fast on non-HLS links.
+        normalized.forEach { link ->
             val langs = QualityProbe.probeAudioLanguages(link)
             if (langs.isNotEmpty()) multiAudioLanguages = multiAudioLanguages + (link to langs)
         }
@@ -316,6 +333,10 @@ fun DownloadOptionsSheet(
         fun tierForName(name: String): Int = when {
             name.contains("Orion", ignoreCase = true) -> 1
             kdesaLanguageLabel(name) != null -> 2
+            // V60: a CNC Verse studio row whose manifest has no separate
+            // language tracks is the original-audio row — same tier as
+            // BigBang's, below the expanded language rows.
+            isCncProviderName(name) -> 2
             else -> 3
         }
         val rows = normalized.flatMap { link ->

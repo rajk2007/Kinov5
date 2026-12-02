@@ -487,35 +487,44 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
     }
 
     private fun autoInstallRepositories() {
-        val prefs = getSharedPreferences("kino_setup_v19", MODE_PRIVATE)
-        val raghavRepoUrl = "https://raw.githubusercontent.com/KSHITIJ8473/raghav/builds/repo.json"
-        val hasKdesa = APIHolder.apis.any {
-            it.name.contains("Kdesa", ignoreCase = true) ||
-                it.name.contains("K Desa", ignoreCase = true)
+        // V60: Kdesa is REPLACED completely by CNC Verse (All Language)
+        // from the CNC repo. The provider ships as a runtime extension,
+        // so this bootstrap now installs CNC Verse and removes every
+        // trace of Kdesa: its repository, and any installed Kdesa
+        // extension files. The prefs file moves to kino_setup_v20 so
+        // existing installs run the swap once.
+        val prefs = getSharedPreferences("kino_setup_v20", MODE_PRIVATE)
+        val cncRepoUrl = "https://raw.githubusercontent.com/NivinCNC/CNCVerse-Cloud-Stream-Extension/refs/heads/builds/CNC.json"
+        val hasCncVerse = APIHolder.apis.any {
+            it.name.contains("CNC Verse", ignoreCase = true) ||
+                it.name.contains("CNCVerse", ignoreCase = true)
         }
-        if (hasKdesa && prefs.getBoolean("repos_installed_v19", false)) return
+        if (hasCncVerse && prefs.getBoolean("cnc_installed_v20", false)) return
         ioSafe {
-            withContext(Dispatchers.Main) { showToast("Setting up Kdesa...") }
+            withContext(Dispatchers.Main) { showToast("Setting up CNC Verse...") }
             try {
+                // remove the repositories that shipped Kdesa (Raghav) and
+                // the legacy ones — the CNC repo is none of them, so it is
+                // never removed here
                 RepositoryManager.getRepositories()
                     .filter { repo ->
-                        repo.url.contains("Faisal0786", ignoreCase = true) ||
+                        repo.url.contains("KSHITIJ8473", ignoreCase = true) ||
+                            repo.url.contains("Faisal0786", ignoreCase = true) ||
                             repo.url.contains("Desi", ignoreCase = true)
                     }
                     .forEach { oldRepo ->
                         RepositoryManager.removeRepository(this@MainActivity, oldRepo)
                         Log.i(TAG, "Removed old repository: ${oldRepo.name}")
                     }
-                if (RepositoryManager.getRepositories().none { it.url == raghavRepoUrl }) {
-                    RepositoryManager.addRepository(RepositoryData(name = "Raghav", url = raghavRepoUrl))
-                    Log.i(TAG, "Added Raghav repository")
+                if (RepositoryManager.getRepositories().none { it.url == cncRepoUrl }) {
+                    RepositoryManager.addRepository(RepositoryData(name = "CNC Repo (All Language)", url = cncRepoUrl))
+                    Log.i(TAG, "Added CNC repository")
                 }
-                RepositoryManager.getRepoPlugins(raghavRepoUrl)?.forEach { (repoUrl, sitePlugin) ->
-                    val isKdesa = sitePlugin.name.contains("Kdesa", ignoreCase = true) ||
-                        sitePlugin.name.contains("K Desa", ignoreCase = true) ||
-                        sitePlugin.internalName.contains("Kdesa", ignoreCase = true)
-                    if (isKdesa) {
-                        Log.i(TAG, "Installing Kdesa extension: ${sitePlugin.name} (${sitePlugin.internalName})")
+                RepositoryManager.getRepoPlugins(cncRepoUrl)?.forEach { (repoUrl, sitePlugin) ->
+                    // EXACTLY "CNC Verse" — the repo also lists "CNC Verse Mobile", which must NOT be installed
+                    val isCncVerse = sitePlugin.name == "CNC Verse" || sitePlugin.internalName == "CNC Verse"
+                    if (isCncVerse) {
+                        Log.i(TAG, "Installing CNC Verse extension: ${sitePlugin.name} (${sitePlugin.internalName})")
                         val installed = runCatching {
                             PluginManager.downloadPlugin(
                                 activity = this@MainActivity,
@@ -529,24 +538,28 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
                         Log.i(TAG, "Installed ${sitePlugin.name}: $installed")
                     }
                 }
+                // Kdesa COMPLETELY gone: its repo is removed above; delete
+                // any installed Kdesa extension files (and the legacy junk)
                 val pluginsFolder = File(filesDir, RepositoryManager.ONLINE_PLUGINS_FOLDER)
                 if (pluginsFolder.exists()) {
                     pluginsFolder.walkBottomUp().forEach { file ->
                         if (file.isFile && (file.extension.equals("cs3", true) || file.extension.equals("jar", true)) &&
-                            (file.name.contains("Vegamovies", ignoreCase = true) ||
+                            (file.name.contains("Kdesa", ignoreCase = true) ||
+                                file.name.contains("K Desa", ignoreCase = true) ||
+                                file.name.contains("Vegamovies", ignoreCase = true) ||
                                 file.name.contains("NetNaija", ignoreCase = true))) {
                             if (file.delete()) Log.i(TAG, "Deleted old plugin: ${file.name}")
                         }
                     }
                 }
                 PluginManager.___DO_NOT_CALL_FROM_A_PLUGIN_loadAllOnlinePlugins(this@MainActivity)
-                val kdesaLoaded = APIHolder.allProviders.any {
-                    it.name.contains("Kdesa", ignoreCase = true) ||
-                        it.name.contains("K Desa", ignoreCase = true)
+                val cncLoaded = APIHolder.allProviders.any {
+                    it.name.contains("CNC Verse", ignoreCase = true) ||
+                        it.name.contains("CNCVerse", ignoreCase = true)
                 }
-                Log.i(TAG, "Kdesa loaded: $kdesaLoaded")
+                Log.i(TAG, "CNC Verse loaded: $cncLoaded")
                 Log.i(TAG, "All providers: ${APIHolder.allProviders.map { it.name }}")
-                if (kdesaLoaded) prefs.edit().putBoolean("repos_installed_v19", true).apply()
+                if (cncLoaded) prefs.edit().putBoolean("cnc_installed_v20", true).apply()
                 withContext(Dispatchers.Main) {
                     onAllPluginsLoaded(true)
                     afterPluginsLoadedEvent.invoke(true)
@@ -554,7 +567,7 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
                 }
             } catch (e: Exception) {
                 logError(e)
-                Log.e(TAG, "Error installing Kdesa repository: ${e.message}")
+                Log.e(TAG, "Error installing CNC Verse repository: ${e.message}")
             }
         }
     }

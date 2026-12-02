@@ -63,7 +63,7 @@ minSdk = "23"
 compileSdk = "36"
 targetSdk = "36"
 
-versionCode = "86"
+versionCode = "87"
 versionName = "4.7.0"
 
 [libraries]

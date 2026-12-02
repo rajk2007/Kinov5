@@ -31,8 +31,21 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 /** Scores titles without changing the provider's returned data. */
 fun getSearchRelevanceScore(title: String, query: String): Int {
-    val titleLower = title.lowercase().trim()
-    val queryLower = query.lowercase().trim()
+    // V60: normalize BOTH sides (lowercase, punctuation to spaces,
+    // collapsed whitespace) before comparing — "Ramayana: Rise of a
+    // Legend" must score 100 for the query "ramayana rise of a legend".
+    // Without the normalization the colon made the EXACT match score 0
+    // while junky partial matches scored 70, and the movie the user
+    // searched for was buried under unrelated results. The exact match
+    // MUST be the top result, related results after it.
+    fun normalize(s: String): String =
+        s.lowercase()
+            .replace(Regex("[^\\p{L}\\p{Nd}\\s]"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+
+    val titleLower = normalize(title)
+    val queryLower = normalize(query)
     if (queryLower.isEmpty()) return 0
     return when {
         titleLower == queryLower -> 100
@@ -110,19 +123,20 @@ class KinoSearchViewModel : ViewModel() {
     private suspend fun searchProviders(searchQuery: String) {
         _isLoading.value = true
         _results.value = emptyList()
-        var kdesa = APIHolder.apis.firstOrNull { api ->
-            api.name.contains("Kdesa", ignoreCase = true) ||
-                api.name.contains("K Desa", ignoreCase = true)
+        // V60: the search provider is CNC Verse (All Language) — the old provider is gone.
+        var cncVerse = APIHolder.apis.firstOrNull { api ->
+            api.name.contains("CNC Verse", ignoreCase = true) ||
+                api.name.contains("CNCVerse", ignoreCase = true)
         }
         repeat(60) {
-            if (kdesa != null) return@repeat
+            if (cncVerse != null) return@repeat
             kotlinx.coroutines.delay(500)
-            kdesa = APIHolder.apis.firstOrNull { api ->
-                api.name.contains("Kdesa", ignoreCase = true) ||
-                    api.name.contains("K Desa", ignoreCase = true)
+            cncVerse = APIHolder.apis.firstOrNull { api ->
+                api.name.contains("CNC Verse", ignoreCase = true) ||
+                    api.name.contains("CNCVerse", ignoreCase = true)
             }
         }
-        val providers = listOfNotNull(kdesa)
+        val providers = listOfNotNull(cncVerse)
         Log.d("SEARCH_DEBUG", "Search providers: ${providers.map { it.name }}")
         val masterList = mutableListOf<KinoSearchResult>()
         try {
