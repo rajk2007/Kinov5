@@ -65,8 +65,15 @@ object KinoTapResolver {
     private val cache = ConcurrentHashMap<String, SearchResponse?>()
     private val inFlight = ConcurrentHashMap<String, CompletableDeferred<SearchResponse?>>()
 
-    // V60: kdesa is gone — the home resolves its movies through CNC Verse now.
-    private val targetProviders = listOf("cnc", "moviebox", "castle", "netmirror", "netflix", "pikashow")
+    // V60/V61: kdesa is gone — the home resolves its movies through the
+    // CNC Verse providers now. They register as the Netflix / Prime
+    // Video / Hotstar / Disney mirrors, so the tokens must match their
+    // names AND class names (none of the classes contained the old "cnc"
+    // token — the Netflix mirror only worked by accident).
+    private val targetProviders = listOf(
+        "cncverse", "netflix", "primevideo", "hotstar", "disney",
+        "moviebox", "castle", "netmirror", "pikashow"
+    )
 
     fun cachedResult(movie: MovieResult): SearchResponse? = cache[key(movie)]
 

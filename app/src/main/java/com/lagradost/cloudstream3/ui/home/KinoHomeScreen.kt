@@ -141,18 +141,18 @@ private fun HomeHeader(onSearchClick: () -> Unit) {
 }
 
 /**
- * V57/V60: the header is FULL-BLEED — no side margins, no rounded
+ * V57/V61: the header is FULL-BLEED — no side margins, no rounded
  * corners — and the banner's TOP and BOTTOM edges FADE AWAY into the
  * Kino black page background (a vertical scrim: fully Kino black at
- * both edges, clear through the middle). V60: the header shows the
- * SAME POSTER the section rows use (movie.poster_path), at the SAME
- * RATIO (the sections' 112x164 card = 2:3) — ContentScale.Fit never
- * crops, the whole poster fits centered at its own ratio, and the
- * banner grew to 62% of the screen so the poster is not small. The
- * details stay ON the banner: the current movie's NAME, YEAR, GENRE
- * and RATING in curved frosted-glass chips (GlassChip) pinned to the
- * BOTTOM-LEFT corner, following the movie on show. Auto-flip every
- * 6s, white-pill dots directly under the banner. A tap opens it.
+ * both edges, clear through the middle). V60/V61: the header shows
+ * the SAME POSTER the section rows use (movie.poster_path), now
+ * CROPPED TO FILL the whole banner — edge to edge, NO empty side
+ * spaces — and the banner is 50% of the screen tall (the user asked
+ * for between 45% and 55%). The details stay ON the banner: the
+ * current movie's NAME, YEAR, GENRE and RATING in
+ * curved frosted-glass chips (GlassChip) pinned to the BOTTOM-LEFT
+ * corner, following the movie on show. Auto-flip every 6s, white-pill
+ * dots directly under the banner. A tap opens it.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -182,10 +182,9 @@ private fun HeroBanner(
     val context = LocalContext.current
     // V56: the banner is a real share of the screen now. fillMaxHeight
     // cannot be used here (the home column scrolls), so the height comes
-    // from the screen configuration. V60: 62% — the header shows the
-    // section poster at its own 2:3 ratio now, and a poster that big
-    // needs the extra height (the user said the header may grow).
-    val bannerHeight = (LocalConfiguration.current.screenHeightDp * 0.62f).dp
+    // from the screen configuration. V61: 50% — the user asked for the
+    // banner between 45% and 55%.
+    val bannerHeight = (LocalConfiguration.current.screenHeightDp * 0.50f).dp
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -210,18 +209,17 @@ private fun HeroBanner(
                         .background(KinoBackground)
                         .clickable { onMovieClick(item.movie) }
                 ) {
-                    // V60: the SAME POSTER the section rows use, at the
-                    // SAME RATIO (the sections' 112x164 card = 2:3) — Fit
-                    // never crops, so the whole poster fits at its own
-                    // ratio, centered, with the Kino black page and the
-                    // top and bottom fades around it.
+                    // V60/V61: the SAME POSTER the section rows use,
+                    // CROPPED TO FILL — the art covers the banner edge to
+                    // edge with NO empty side spaces (the user's note),
+                    // exactly like the V58 backdrop did.
                     AsyncImage(
                         model = ImageRequest.Builder(context)
                             .data(item.movie.poster_path ?: item.backdropUrl ?: "")
                             .crossfade(300)
                             .build(),
                         contentDescription = item.title,
-                        contentScale = ContentScale.Fit,
+                        contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()
                     )
                     // V57: the fade scrim, exactly the details screen

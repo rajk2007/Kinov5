@@ -30,6 +30,19 @@ import kotlinx.coroutines.withTimeoutOrNull
 )
 
 /** Scores titles without changing the provider's returned data. */
+/**
+ * V61: the CNC Verse plugin registers FOUR providers (the Netflix /
+ * Prime Video / Hotstar / Disney mirrors — verified from the plugin's
+ * dex). None of them is NAMED "CNC Verse", so a name lookup always came
+ * up empty — that is why the search spun forever with no result. Match
+ * the plugin instead: its class package (com.horis.cncverse.*) or its
+ * mainUrl (cncverse.pages.dev).
+ */
+fun isCncVerseApi(api: com.lagradost.cloudstream3.MainAPI): Boolean =
+    api::class.java.name.contains("cncverse", ignoreCase = true) ||
+        api.mainUrl.contains("cncverse", ignoreCase = true) ||
+        api.name.contains("CNC Verse", ignoreCase = true)
+
 fun getSearchRelevanceScore(title: String, query: String): Int {
     // V60: normalize BOTH sides (lowercase, punctuation to spaces,
     // collapsed whitespace) before comparing — "Ramayana: Rise of a
@@ -123,20 +136,19 @@ class KinoSearchViewModel : ViewModel() {
     private suspend fun searchProviders(searchQuery: String) {
         _isLoading.value = true
         _results.value = emptyList()
-        // V60: the search provider is CNC Verse (All Language) — the old provider is gone.
-        var cncVerse = APIHolder.apis.firstOrNull { api ->
-            api.name.contains("CNC Verse", ignoreCase = true) ||
-                api.name.contains("CNCVerse", ignoreCase = true)
-        }
+        // V61: the CNC Verse plugin registers FOUR providers — search
+        // them ALL, in parallel (each call already has its own timeout).
+        // The old code waited up to 30s for ONE provider named "CNC
+        // Verse" (which does not exist), then handed the search an EMPTY
+        // provider list — so the spinner spun forever and no result ever
+        // appeared.
+        var cncProviders = APIHolder.apis.filter { isCncVerseApi(it) }
         repeat(60) {
-            if (cncVerse != null) return@repeat
+            if (cncProviders.isNotEmpty()) return@repeat
             kotlinx.coroutines.delay(500)
-            cncVerse = APIHolder.apis.firstOrNull { api ->
-                api.name.contains("CNC Verse", ignoreCase = true) ||
-                    api.name.contains("CNCVerse", ignoreCase = true)
-            }
+            cncProviders = APIHolder.apis.filter { isCncVerseApi(it) }
         }
-        val providers = listOfNotNull(cncVerse)
+        val providers = cncProviders
         Log.d("SEARCH_DEBUG", "Search providers: ${providers.map { it.name }}")
         val masterList = mutableListOf<KinoSearchResult>()
         try {

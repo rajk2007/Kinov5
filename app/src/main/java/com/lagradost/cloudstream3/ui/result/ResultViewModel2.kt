@@ -294,7 +294,10 @@ fun LoadResponse.toResultData(repo: APIRepository): ResultData {
         url = url,
         tags = tags ?: emptyList(),
         comingSoon = comingSoon,
-        actors = if (hasActorImages) actors else null,
+        // V61: CNC Verse sends actor NAMES without images — the old
+        // hasActorImages gate nulled the whole cast, so no cast ever
+        // showed. Show the names (the adapter handles a missing image).
+        actors = actors?.takeIf { it.isNotEmpty() },
         actorsText = if (hasActorImages || actors.isNullOrEmpty()) null else txt(
             R.string.cast_format,
             actors?.joinToString { it.actor.name }),
@@ -415,7 +418,11 @@ suspend fun enrichKdesaFromTmdb(loadResponse: LoadResponse): LoadResponse {
             apiKey = TMDBApi.API_KEY
         )
 
-        if (loadResponse.actors.isNullOrEmpty()) {
+        // V61: fill the cast from TMDB when there is none, AND when the
+        // provider's cast has no images (CNC Verse sends names only) —
+        // TMDB's image cast replaces the name-only list.
+        if (loadResponse.actors.isNullOrEmpty() ||
+            loadResponse.actors.none { !it.actor.image.isNullOrBlank() }) {
             val cast = enrichment.credits?.cast.orEmpty()
                 .filter { !it.name.isNullOrBlank() }
                 .take(20)

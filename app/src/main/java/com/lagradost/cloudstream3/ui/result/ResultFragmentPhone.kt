@@ -142,6 +142,35 @@ import java.net.URLEncoder
 import java.util.concurrent.ConcurrentLinkedDeque
 import kotlin.math.roundToInt
 
+/**
+ * V61: CNC Verse's tags are the site's category paths — "Sci-Fi
+ * Movies", "US Movies", "Action & Adventure Movies". Strip the
+ * trailing "Movies"/"Movie"/"TV Shows"/"Shows"/"Series" suffix (the
+ * user gets "Sci-Fi", not "Sci-Fi Movies") and drop country or region
+ * lists entirely ("US Movies" is not a genre).
+ */
+fun cleanDetailTags(tags: List<String>?): List<String> {
+    val regions = setOf(
+        "us", "usa", "uk", "british", "american", "international", "indian",
+        "korean", "japanese", "chinese", "spanish", "french", "german",
+        "italian", "canadian", "australian", "mexican", "brazilian",
+        "russian", "turkish", "thai", "nigerian", "arabic", "african",
+        "asian", "european", "latino", "world",
+    )
+    val bare = setOf("tv", "movie", "movies", "shows", "series")
+    return tags.orEmpty().mapNotNull { raw ->
+        val cleaned = raw.trim()
+            .replace(Regex("""\s*(Movies|Movie|TV Shows|Shows|Series)$""", RegexOption.IGNORE_CASE), "")
+            .trim()
+        when {
+            cleaned.isEmpty() -> null
+            cleaned.lowercase() in regions -> null
+            cleaned.lowercase() in bare -> null
+            else -> cleaned
+        }
+    }.distinct()
+}
+
 open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
     BindingCreator.Inflate(FragmentResultSwipeBinding::inflate)
 ), PlayerView.Callbacks {
@@ -586,13 +615,10 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        PanelsChildGestureRegionObserver.Provider.get().apply {
-            resultBinding?.resultCastItems?.let { register(it) }
-            // V49: More Like This scrolls sideways exactly like the cast
-            // row — without this registration the panels host steals its
-            // horizontal drags and the row cannot scroll at all.
-            resultBinding?.resultMltList?.let { register(it) }
-        }
+        // V61: the gesture-region registration moved into the page
+        // observer below. It used to live here, but onCreate runs BEFORE
+        // the binding exists (resultBinding is always null here), so it
+        // never registered anything — and "More Like This" relied on it.
     }
 
     var currentTrailers: List<Pair<ExtractorLink, String>> = emptyList()
@@ -1725,6 +1751,11 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
             resultBinding?.apply {
                 PanelsChildGestureRegionObserver.Provider.get().apply {
                     register(resultCastItems)
+                    // V61: More Like This registers HERE too — this is the
+                    // registration that actually runs (onCreate's ran
+                    // before the binding existed, so MLT never registered
+                    // and the panels host stole its horizontal drags).
+                    register(resultMltList)
                 }
                 (data as? Resource.Success)?.value?.let { d ->
                     resultVpn.setText(d.vpnText)
@@ -1810,7 +1841,7 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
                         post { refreshMoreAffordance() }
                     }
 
-                    populateChips(resultTag, d.tags, style = R.style.ChipOutlined)
+                    populateChips(resultTag, cleanDetailTags(d.tags), style = R.style.ChipOutlined)
 
                     resultComingSoon.isVisible = d.comingSoon
                     resultDataHolder.isGone = d.comingSoon

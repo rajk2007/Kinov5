@@ -1,10 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <shape xmlns:android="http://schemas.android.com/apk/res/android"
     android:shape="rectangle">
-    <!-- angle 270 = top to bottom: the artwork stays clear at the top and fades into the page colour -->
+    <!-- angle 270 = top to bottom: V61 — BOTH edges fade into the Kino
+         black page (black at the TOP edge too, clear through the middle,
+         black at the bottom). The old gradient faded the bottom only. -->
     <gradient
         android:angle="270"
+        android:startColor="#FF080808"
+        android:centerColor="#00000000"
+        android:centerY="0.5"
         android:endColor="#FF080808"
-        android:startColor="#00000000"
         android:type="linear" />
 </shape>

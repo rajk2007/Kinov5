@@ -111,6 +111,7 @@ import com.lagradost.cloudstream3.ui.SyncWatchType
 import com.lagradost.cloudstream3.ui.WatchType
 import com.lagradost.cloudstream3.ui.account.AccountHelper.showAccountSelectLinear
 import com.lagradost.cloudstream3.ui.download.DOWNLOAD_NAVIGATE_TO
+import com.lagradost.cloudstream3.ui.search.isCncVerseApi
 import com.lagradost.cloudstream3.ui.home.HomeViewModel
 import com.rajk2007.kino.ui.intro.IntroScreen
 import com.lagradost.cloudstream3.ui.library.LibraryViewModel
@@ -495,10 +496,12 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
         // existing installs run the swap once.
         val prefs = getSharedPreferences("kino_setup_v20", MODE_PRIVATE)
         val cncRepoUrl = "https://raw.githubusercontent.com/NivinCNC/CNCVerse-Cloud-Stream-Extension/refs/heads/builds/CNC.json"
-        val hasCncVerse = APIHolder.apis.any {
-            it.name.contains("CNC Verse", ignoreCase = true) ||
-                it.name.contains("CNCVerse", ignoreCase = true)
-        }
+        // V61: the CNC Verse plugin registers FOUR providers (the Netflix /
+        // Prime Video / Hotstar / Disney mirrors — verified from the
+        // plugin's dex); none is NAMED "CNC Verse", so the old name lookup
+        // never matched and the setup re-ran on every single launch. Match
+        // the plugin itself (class package / mainUrl) instead.
+        val hasCncVerse = APIHolder.apis.any { isCncVerseApi(it) }
         if (hasCncVerse && prefs.getBoolean("cnc_installed_v20", false)) return
         ioSafe {
             withContext(Dispatchers.Main) { showToast("Setting up CNC Verse...") }
@@ -553,10 +556,7 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
                     }
                 }
                 PluginManager.___DO_NOT_CALL_FROM_A_PLUGIN_loadAllOnlinePlugins(this@MainActivity)
-                val cncLoaded = APIHolder.allProviders.any {
-                    it.name.contains("CNC Verse", ignoreCase = true) ||
-                        it.name.contains("CNCVerse", ignoreCase = true)
-                }
+                val cncLoaded = APIHolder.allProviders.any { isCncVerseApi(it) }
                 Log.i(TAG, "CNC Verse loaded: $cncLoaded")
                 Log.i(TAG, "All providers: ${APIHolder.allProviders.map { it.name }}")
                 if (cncLoaded) prefs.edit().putBoolean("cnc_installed_v20", true).apply()
