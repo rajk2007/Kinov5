@@ -194,7 +194,18 @@ class GeneratorPlayer : FullScreenPlayer() {
         val allowed = nonTorrent.filter { (link, _) ->
             link == null || com.lagradost.cloudstream3.ui.result.isKinoAllowedSource(link.name)
         }
-        return if (allowed.isNotEmpty()) allowed else nonTorrent
+        // V59: playback STARTS on the Vexon stream when there is one. The
+        // shortlist used to come back in quality-profile order, so the
+        // player began on some other source and the user had to open the
+        // track sheet and switch to "Vexon" by hand before its language
+        // tracks appeared. This order feeds startPlayer() (the initial
+        // load picks the first row), nextMirror() (the fallback chain
+        // Vexon -> Orion -> BigBang) and the track sheet's source list —
+        // one order everywhere.
+        val pool = if (allowed.isNotEmpty()) allowed else nonTorrent
+        return pool.sortedBy { (link, uri) ->
+            com.lagradost.cloudstream3.ui.result.kdesaSourceTier(link?.name ?: uri?.name)
+        }
     }
     private val nextMeta: Any? get() = viewModel.state.generatorState?.nextMeta
 

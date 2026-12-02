@@ -148,6 +148,17 @@ fun kdesaLanguageLabel(name: String): String? {
     }
 }
 
+/** V59: the playback/source order — Vexon first (its stream is the one
+ *  carrying the many language tracks, so playback should START on it),
+ *  then Orion, then the original-language providers (BigBang), then
+ *  everything else. */
+fun kdesaSourceTier(name: String?): Int = when {
+    name?.contains("Vexon", ignoreCase = true) == true -> 0
+    name?.contains("Orion", ignoreCase = true) == true -> 1
+    kdesaLanguageLabel(name ?: "") != null -> 2
+    else -> 3
+}
+
 fun displayLinkName(name: String): String {
     // V37: provider stream names map to real language labels first
     kdesaLanguageLabel(name)?.let { return it }
