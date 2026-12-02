@@ -77,12 +77,13 @@ fun parseKdesaQuality(name: String): String? =
     Regex("""\b(\d{3,4}p)\b""", RegexOption.IGNORE_CASE).find(name)?.groupValues?.get(1)
 
 fun filterKdesaLinks(links: List<ExtractorLink>): List<ExtractorLink> {
-    // V55: user-curated source list — ALL THREE preferred sources stay:
-    // Vexon (multi-audio: language, quality and subtitles live in the
-    // TRACKS), BigBang, and Orion (its language IS in the link NAME —
-    // "Orion · Hindi" — so each Orion row gets its own language tab).
-    // Plus pure-language rows. If a title has NONE of them, fall back to
-    // every non-torrent link so downloads still work.
+    // V56: user-curated source list — ALL THREE preferred sources stay:
+    // Vexon (multi-audio: its languages live in the stream's audio
+    // tracks — the sheet reads them from the manifest and expands them
+    // into per-language rows), BigBang, and Orion (its language IS in
+    // the link NAME — "Orion · Hindi"). Plus pure-language rows. If a
+    // title has NONE of them, fall back to every non-torrent link so
+    // downloads still work.
     val nonTorrent = links.filter {
         it.type != com.lagradost.cloudstream3.utils.ExtractorLinkType.TORRENT &&
             it.type != com.lagradost.cloudstream3.utils.ExtractorLinkType.MAGNET
@@ -93,8 +94,9 @@ fun filterKdesaLinks(links: List<ExtractorLink>): List<ExtractorLink> {
 
 /**
  * V55: the user's chosen source shortlist — ALL THREE providers stay:
- *  - its name contains "Vexon" (multi-audio: language, quality and
- *    subtitles all live in its tracks — never in the link name), or
+ *  - its name contains "Vexon" (the multi-audio source: its languages
+ *    live in the stream's audio tracks — the download sheet reads them
+ *    from the manifest and gives each one its own tab), or
  *  - its name contains "Orion" (the dub/language provider — its language
  *    IS in the link name, "Orion · Hindi" etc., so each row labels its
  *    own language), or
@@ -271,9 +273,39 @@ fun DownloadOptionsSheet(
             if (link.effectiveQuality() != link.quality) ExtractorLink(link.source, link.name, link.url, link.referer, link.effectiveQuality(), link.headers, link.extractorData, link.type, link.audioTracks) else link
         }
     }
+    // V56: a Vexon link is ONE multi-audio stream — its languages
+    // (Hindi, Tamil, Telugu, Malayalam, ...) are inside the manifest's
+    // audio tracks, never in the link name. Read them from the manifest
+    // (the quality probe already fetches it) and expand the link into
+    // ONE ROW PER LANGUAGE, so the sheet shows every language Vexon
+    // really has — exactly like the original app's player track list.
+    // A Vexon "Telugu" track merges with BigBang's original-language
+    // row; links whose manifest cannot be read fall back to the old
+    // single original-language row.
+    var multiAudioLanguages by remember(links) { mutableStateOf<Map<ExtractorLink, List<String>>>(emptyMap()) }
+    LaunchedEffect(links) {
+        normalized.filter { it.name.contains("Vexon", ignoreCase = true) }.forEach { link ->
+            val langs = QualityProbe.probeAudioLanguages(link)
+            if (langs.isNotEmpty()) multiAudioLanguages = multiAudioLanguages + (link to langs)
+        }
+    }
     // V53: re-keyed on originalLanguage so the chips relabel when the TMDB
-    // lookup resolves after the sheet opened.
-    val groupedLinks = remember(normalized, originalLanguage) { normalized.groupBy { it.languageKey(originalLanguage) }.mapValues { (_, group) -> group.distinctBy { it.url }.sortedByDescending { it.effectiveQuality() } }.toSortedMap(String.CASE_INSENSITIVE_ORDER) }
+    // lookup resolves after the sheet opened. V56: re-keyed on
+    // multiAudioLanguages too, so the Vexon language tabs appear as soon
+    // as its manifest has been read.
+    val groupedLinks = remember(normalized, originalLanguage, multiAudioLanguages) {
+        val rows = normalized.flatMap { link ->
+            val trackLanguages = multiAudioLanguages[link]
+            if (trackLanguages.isNullOrEmpty()) {
+                listOf(link.languageKey(originalLanguage) to link)
+            } else {
+                trackLanguages.map { lang -> lang to link }
+            }
+        }
+        rows.groupBy({ it.first }, { it.second })
+            .mapValues { (_, group) -> group.distinctBy { it.url }.sortedByDescending { it.effectiveQuality() } }
+            .toSortedMap(String.CASE_INSENSITIVE_ORDER)
+    }
     val languages = groupedLinks.keys.toList()
     var selectedLanguage by remember(languages) { mutableStateOf(languages.firstOrNull() ?: "") }
     val selectedLinks = groupedLinks[selectedLanguage].orEmpty()

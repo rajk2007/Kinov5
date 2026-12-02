@@ -208,6 +208,61 @@ object QualityProbe {
         qualities
     }
 
+    // V56: the ISO tags the manifests carry -> the names users read.
+    private val isoTagNames = mapOf(
+        "hin" to "Hindi", "tam" to "Tamil", "tel" to "Telugu", "mal" to "Malayalam",
+        "kan" to "Kannada", "ben" to "Bengali", "mar" to "Marathi", "guj" to "Gujarati",
+        "pan" to "Punjabi", "urd" to "Urdu", "eng" to "English", "ara" to "Arabic",
+        "fre" to "French", "fra" to "French", "ger" to "German", "deu" to "German",
+        "spa" to "Spanish", "jpn" to "Japanese", "kor" to "Korean", "chi" to "Chinese",
+        "zho" to "Chinese", "rus" to "Russian", "ita" to "Italian", "por" to "Portuguese",
+        "tur" to "Turkish", "tha" to "Thai", "ind" to "Indonesian",
+    )
+    private val audioLanguageCache = ConcurrentHashMap<String, List<String>>()
+
+    /**
+     * V56: the languages a multi-audio stream (KDesa's Vexon link)
+     * really carries, read from its HLS master playlist's audio tracks
+     * (#EXT-X-MEDIA:TYPE=AUDIO LANGUAGE="hin" NAME="Hindi"). The master
+     * text is usually already in playlistTextCache from the quality
+     * probe; otherwise it is fetched once with the link's own headers.
+     * Returns empty for non-HLS links, fetch failures and single-audio
+     * streams — callers then keep their old labelling.
+     */
+    suspend fun probeAudioLanguages(link: ExtractorLink): List<String> = withContext(Dispatchers.IO) {
+        audioLanguageCache[link.url]?.let { return@withContext it }
+        val languages = try {
+            withTimeout(PROBE_TIMEOUT_MS) {
+                if (getActualLinkType(link) != "HLS") return@withTimeout emptyList<String>()
+                val headers = requestHeaders(link)
+                val content = playlistTextCache[link.url]
+                    ?: runCatching { app.get(link.url, headers = headers, allowRedirects = true).text }.getOrNull()
+                    ?: return@withTimeout emptyList<String>()
+                Regex("""#EXT-X-MEDIA:TYPE=AUDIO[^\r\n]*""", RegexOption.IGNORE_CASE)
+                    .findAll(content)
+                    .mapNotNull { line ->
+                        val tag = Regex("""LANGUAGE="([^"]+)"""", RegexOption.IGNORE_CASE)
+                            .find(line.value)?.groupValues?.get(1)?.trim()?.lowercase()
+                        val name = Regex("""NAME="([^"]+)"""", RegexOption.IGNORE_CASE)
+                            .find(line.value)?.groupValues?.get(1)?.trim()
+                        val byTag = tag?.let {
+                            isoTagNames[it] ?: SubtitleHelper.fromTagToEnglishLanguageName(it)
+                        }
+                        val byName = name?.replaceFirstChar { it.uppercase() }
+                            ?.takeIf { it.isNotBlank() && !it.equals("auto", true) && !it.equals("und", true) }
+                        byTag ?: byName
+                    }
+                    .distinct()
+                    .toList()
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "probeAudioLanguages failed for ${link.url.take(120)}: ${e.message}")
+            emptyList()
+        }
+        audioLanguageCache[link.url] = languages
+        languages
+    }
+
     private fun logLink(link: ExtractorLink) {
         val url = link.url.lowercase(Locale.US)
         Log.e(TAG, "═════════════════════════════")

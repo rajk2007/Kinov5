@@ -141,15 +141,15 @@ private fun HomeHeader(onSearchClick: () -> Unit) {
 }
 
 /**
- * V55: the banner is ONE SOLID RECTANGLE now — the art CROPS to fill
- * the whole 3:2 card (V54's Fit letterboxed the 16:9 art on invisible
- * bands, so the taller header never read as one big rectangle) — and
- * the details are back ON the art: the current movie's NAME, YEAR,
- * GENRE and RATING in curved frosted-glass chips (GlassChip) pinned to
- * the banner's BOTTOM-LEFT corner, following the movie on show. The
- * carousel itself is unchanged: rounded 16dp, centred with 24dp side
- * margins, neighbours peeking, auto-flip every 6s, white-pill dots
- * directly under the card. A tap on the card opens the title.
+ * V56: the banner is BIG now — 40% of the screen tall (V55's 3:2 card
+ * read as too small) — and still ONE SOLID RECTANGLE: the art CROPS to
+ * fill the whole card, so the poster stays big and fully visible with
+ * no bands. The details stay ON the art: the current movie's NAME,
+ * YEAR, GENRE and RATING in curved frosted-glass chips (GlassChip)
+ * pinned to the banner's BOTTOM-LEFT corner, following the movie on
+ * show. The carousel itself is unchanged: rounded 16dp, centred with
+ * 24dp side margins, neighbours peeking, auto-flip every 6s, white-pill
+ * dots directly under the card. A tap on the card opens the title.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -177,6 +177,10 @@ private fun HeroBanner(
         }
     }
     val context = LocalContext.current
+    // V56: the banner is 40% of the screen tall now — the 3:2 card read
+    // as too small. fillMaxHeight cannot be used here (the home column
+    // scrolls), so the height comes from the screen configuration.
+    val bannerHeight = (LocalConfiguration.current.screenHeightDp * 0.4f).dp
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -197,7 +201,7 @@ private fun HeroBanner(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .aspectRatio(3f / 2f)
+                        .height(bannerHeight)
                         .clip(RoundedCornerShape(16.dp))
                         .background(KinoBackground)
                         .clickable { onMovieClick(item.movie) }
