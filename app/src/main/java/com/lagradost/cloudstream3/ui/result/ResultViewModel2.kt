@@ -429,7 +429,9 @@ suspend fun enrichKdesaFromTmdb(loadResponse: LoadResponse): LoadResponse {
             loadResponse.posterUrl = TMDBApi.IMAGE_BASE_URL + path
         }
         enrichment.backdrop_path?.let { path ->
-            loadResponse.backgroundPosterUrl = TMDBApi.IMAGE_BASE_URL + path
+            // V62.1: w1280, not the poster's w500 — the details backdrop is
+            // full screen width and w500 looks blurry scaled up to it.
+            loadResponse.backgroundPosterUrl = TMDBApi.BACKDROP_BASE_URL + path
         }
 
         // V61: fill the cast from TMDB when there is none, AND when the

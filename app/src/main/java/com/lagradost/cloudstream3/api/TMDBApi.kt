@@ -114,6 +114,12 @@ data class TMDBResponse(val results: List<MovieResult>)
 data class TmdbEnrichResponse(
     val credits: TmdbEnrichCredits? = null,
     val videos: TmdbEnrichVideos? = null,
+    // V62.1: the /3/{type}/{id} details object carries the art at the top
+    // level, exactly like the search results do. Gson was dropping it —
+    // these fields were missing here, and the V62 poster swap referenced
+    // them, so the build failed with "Unresolved reference 'poster_path'".
+    val poster_path: String? = null,
+    val backdrop_path: String? = null,
 )
 
 data class TmdbEnrichCredits(val cast: List<TmdbEnrichCast>? = null)
