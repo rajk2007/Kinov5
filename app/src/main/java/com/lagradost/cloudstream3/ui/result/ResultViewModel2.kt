@@ -399,7 +399,8 @@ private fun tmdbMediaTypeFor(type: com.lagradost.cloudstream3.TvType?): String? 
 }
 
 suspend fun enrichKdesaFromTmdb(loadResponse: LoadResponse): LoadResponse {
-    if (!loadResponse.actors.isNullOrEmpty() && loadResponse.trailers.isNotEmpty()) return loadResponse
+    // V62: no early return — the TMDB poster swap below must run on EVERY
+    // load, even when the cast and trailers are already filled.
     val name = loadResponse.name.takeIf { it.isNotBlank() } ?: return loadResponse
     val mediaType = tmdbMediaTypeFor(loadResponse.type) ?: return loadResponse
     runCatching {
@@ -417,6 +418,19 @@ suspend fun enrichKdesaFromTmdb(loadResponse: LoadResponse): LoadResponse {
             id = match.id,
             apiKey = TMDBApi.API_KEY
         )
+
+        // V62: TMDB art replaces the provider's posters — CNC Verse's are
+        // terrible. Everything downstream reads from this response: the
+        // details page, the download header cache (the Library's
+        // Downloading / Downloaded / Continue Watching cards) and the
+        // download requests. Search is NOT touched — provider posters stay
+        // there so search stays fast.
+        enrichment.poster_path?.let { path ->
+            loadResponse.posterUrl = TMDBApi.IMAGE_BASE_URL + path
+        }
+        enrichment.backdrop_path?.let { path ->
+            loadResponse.backgroundPosterUrl = TMDBApi.IMAGE_BASE_URL + path
+        }
 
         // V61: fill the cast from TMDB when there is none, AND when the
         // provider's cast has no images (CNC Verse sends names only) —
@@ -2872,8 +2886,14 @@ class ResultViewModel2 : ViewModel() {
 
                 is Resource.Success -> {
                     if (!isActive) return@ioSafe
+                    // V62: enrich FIRST. The TMDB poster swap must land in the
+                    // download header cache below (the Library's Downloading /
+                    // Downloaded / Continue Watching cards all read it) and in
+                    // every downstream store, not only on the rendered page.
+                    val enriched = runCatching { enrichKdesaFromTmdb(data.value) }
+                        .getOrDefault(data.value)
                     val loadResponse = ioWork {
-                        applyMeta(data.value, currentMeta, currentSync).first
+                        applyMeta(enriched, currentMeta, currentSync).first
                     }
                     if (!isActive) return@ioSafe
                     val mainId = loadResponse.getId()
@@ -2895,10 +2915,6 @@ class ResultViewModel2 : ViewModel() {
                             cacheTime = System.currentTimeMillis(),
                         )
                     )
-                    // V39: fill missing cast + trailer from TMDB before the page
-                    // renders; the details screen already displays both.
-                    val enriched = runCatching { enrichKdesaFromTmdb(data.value) }
-                        .getOrDefault(data.value)
                     if (loadTrailers)
                         loadTrailers(enriched)
                     postSuccessful(

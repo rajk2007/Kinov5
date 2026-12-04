@@ -690,9 +690,18 @@ object QualityProbe {
     }
 
     private suspend fun sumContentLengths(urls: List<String>, headers: Map<String, String>): Long? {
+        // V62: a full sweep HEADs EVERY segment — a 2-hour movie carries a
+        // thousand-plus, the 10s budget dies mid-sweep, the call returns
+        // null and the row ends at "size unavailable" (and every other row
+        // waits behind it). Sample a bounded, evenly-spread set instead and
+        // scale by the segment count: fast, and within a few percent of the
+        // real total.
+        val sampleUrls = if (urls.size <= 48) urls else {
+            (0 until 48).map { i -> urls[i * urls.size / 48] }.distinct()
+        }
         val results = withTimeoutOrNull(10_000L) {
             coroutineScope {
-                urls.map { url ->
+                sampleUrls.map { url ->
                     async(Dispatchers.IO) {
                         runCatching {
                             hlsHeadSemaphore.withPermit {
@@ -704,8 +713,13 @@ object QualityProbe {
                 }.awaitAll()
             }
         } ?: emptyList()
-        val sum = results.filterNotNull().sum()
-        return sum.takeIf { it > 0L }
+        val sampled = results.filterNotNull()
+        if (sampled.isEmpty()) return null
+        if (urls.size <= 48) return sampled.sum().takeIf { it > 0L }
+        // per-segment average over the ANSWERED HEADs, scaled by the total
+        // segment count — unanswered HEADs do not drag the estimate down.
+        val perSegment = sampled.sum().toDouble() / sampled.size
+        return (perSegment * urls.size).toLong().takeIf { it > 0L }
     }
 
     private suspend fun probeProgressiveSafe(link: ExtractorLink): List<ProbedQuality> {

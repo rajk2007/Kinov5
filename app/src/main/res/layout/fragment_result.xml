@@ -167,11 +167,17 @@
                             android:scaleType="centerCrop"
                             tools:src="@drawable/example_poster" />
 
+                        <!-- V62: the fade covers the WHOLE poster. It used to be
+                             a 140dp strip anchored to the BOTTOM, so the both-edges
+                             gradient drew its "top" black in the middle of the poster
+                             — the dark line the user saw — while the real top edge
+                             got no fade at all. Full height + the same gradient
+                             (black top edge, clear middle, black bottom edge) fades
+                             both edges with no line. -->
                         <View
                             android:id="@+id/result_hero_fade"
                             android:layout_width="match_parent"
-                            android:layout_height="140dp"
-                            android:layout_gravity="bottom"
+                            android:layout_height="match_parent"
                             android:background="@drawable/result_hero_gradient" />
 
                         <!-- V43: Trailer pill, styled like the continue-watching

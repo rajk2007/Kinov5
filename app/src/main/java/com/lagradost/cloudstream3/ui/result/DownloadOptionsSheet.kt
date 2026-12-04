@@ -38,6 +38,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.net.HttpURLConnection
 import java.net.URL
 
@@ -444,22 +445,29 @@ fun DownloadOptionsSheet(
         coroutineScope {
             qualityOptions.map { option ->
                 launch {
-                    // V43: every HLS row goes through the variant sampler —
-                    // the Auto/preset rows point at the master playlist, which
-                    // the estimate path handles; a plain HEAD on the .m3u8 file
-                    // only ever reported "size unavailable".
-                    val sampled = when {
-                        getActualLinkType(option.link) == "HLS" ->
-                            QualityProbe.sampleVariantSize(option.link, option.variantUrl)
-                        else -> getActualFileSize(option.link)
+                    // V62: a hard per-option deadline. The sampler (15s
+                    // budget) used to chain into the exact sizer (15s more)
+                    // SEQUENTIALLY on slow CDNs — one bad row held every
+                    // other row on "measuring size..." for up to 30s. Now a
+                    // row settles within 20s worst case.
+                    val size = withTimeoutOrNull(20_000L) {
+                        // V43: every HLS row goes through the variant sampler —
+                        // the Auto/preset rows point at the master playlist, which
+                        // the estimate path handles; a plain HEAD on the .m3u8 file
+                        // only ever reported "size unavailable".
+                        val sampled = when {
+                            getActualLinkType(option.link) == "HLS" ->
+                                QualityProbe.sampleVariantSize(option.link, option.variantUrl)
+                            else -> getActualFileSize(option.link)
+                        }
+                        // V43: last resort for HLS rows — the exact sizer (V62:
+                        // now a bounded sample, not a full segment sweep).
+                        sampled ?: if (getActualLinkType(option.link) == "HLS" &&
+                            option.variantUrl != option.link.url
+                        ) {
+                            QualityProbe.measureExactSizeForVariant(option.link, option.variantUrl)
+                        } else null
                     }
-                    // V43: last resort for HLS rows — the exact sizer HEADs
-                    // every segment with a bigger per-request budget.
-                    val size = sampled ?: if (getActualLinkType(option.link) == "HLS" &&
-                        option.variantUrl != option.link.url
-                    ) {
-                        QualityProbe.measureExactSizeForVariant(option.link, option.variantUrl)
-                    } else null
                     if (size != null && size > 0L) measuredSizes[option.id] = size
                 }
             }.joinAll()
