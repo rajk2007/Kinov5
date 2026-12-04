@@ -136,30 +136,15 @@ class KinoTrackSheetDialog(
         // ordered like the download sheet now: Vexon first (its stream is
         // the one with the many language tracks), then Orion, then
         // BigBang, then the rest.
-        binding.sheetContent.addView(sectionLabel("Video sources"))
-
         if (sources.isEmpty() && audioTracks.size <= 1) {
             addRow("Default audio", R.drawable.ic_baseline_audiotrack_24, true) {}
         }
 
-        val selectedSourceKey = selectedSource?.let { it.first?.url ?: it.second?.uri?.toString() }
-        sources.sortedBy { sourceTier(it.first?.name ?: it.second?.name) }.forEach { source ->
-            val link = source.first
-            val name = link?.name ?: source.second?.name ?: context.getString(R.string.video_source)
-            val label = sourceLabel(name)
-            val sourceKey = source.first?.url ?: source.second?.uri?.toString()
-            addRow(label, R.drawable.ic_baseline_audiotrack_24, sourceKey == selectedSourceKey) {
-                it.performHapticFeedback(android.view.HapticFeedbackConstants.CONTEXT_CLICK)
-                onSourceSelected(source)
-                dismiss()
-            }
-        }
-
+        // V63: the LANGUAGES come first. The user taps "Audio" to pick a
+        // language, so the audio tracks open the sheet; the source list
+        // (Netflix / Prime Video / Hotstar / Disney) stays available BELOW
+        // for switching providers.
         if (audioTracks.size > 1) {
-            val divider = View(context).apply { setBackgroundColor(0x33FFFFFF) }
-            binding.sheetContent.addView(divider, LinearLayout.LayoutParams(-1, dp(1)).apply {
-                topMargin = dp(12); bottomMargin = dp(12)
-            })
             val heading = TextView(context).apply {
                 text = "Audio tracks"
                 setTextColor(gray)
@@ -174,6 +159,24 @@ class KinoTrackSheetDialog(
                     onAudioSelected(track)
                     renderAudio(audioTab, subTab)
                 }
+            }
+        }
+
+        val divider = View(context).apply { setBackgroundColor(0x33FFFFFF) }
+        binding.sheetContent.addView(divider, LinearLayout.LayoutParams(-1, dp(1)).apply {
+            topMargin = dp(12); bottomMargin = dp(12)
+        })
+        binding.sheetContent.addView(sectionLabel("Video sources"))
+        val selectedSourceKey = selectedSource?.let { it.first?.url ?: it.second?.uri?.toString() }
+        sources.sortedBy { sourceTier(it.first?.name ?: it.second?.name) }.forEach { source ->
+            val link = source.first
+            val name = link?.name ?: source.second?.name ?: context.getString(R.string.video_source)
+            val label = sourceLabel(name)
+            val sourceKey = source.first?.url ?: source.second?.uri?.toString()
+            addRow(label, R.drawable.ic_baseline_audiotrack_24, sourceKey == selectedSourceKey) {
+                it.performHapticFeedback(android.view.HapticFeedbackConstants.CONTEXT_CLICK)
+                onSourceSelected(source)
+                dismiss()
             }
         }
     }

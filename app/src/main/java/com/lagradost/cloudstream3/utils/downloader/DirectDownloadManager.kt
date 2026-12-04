@@ -29,6 +29,7 @@ import com.lagradost.cloudstream3.utils.ExtractorLinkType
 import com.lagradost.cloudstream3.utils.parseHlsAudioBandwidth
 import com.lagradost.cloudstream3.utils.parseHlsDuration
 import com.lagradost.cloudstream3.utils.QualityProbe
+import com.lagradost.cloudstream3.utils.variantUrlHeight
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -1742,7 +1743,18 @@ throw IOException("Download failed after $MAX_RETRIES attempts.")
             val path = lines.drop(index + 1).firstOrNull { it.isNotBlank() && !it.trim().startsWith("#") }?.trim() ?: return@mapIndexedNotNull null
             val bandwidth = Regex("(?:AVERAGE-BANDWIDTH|BANDWIDTH)=(\\d+)", RegexOption.IGNORE_CASE).find(line)?.groupValues?.get(1)?.toIntOrNull()
             val resolution = Regex("RESOLUTION=(\\d+)x(\\d+)", RegexOption.IGNORE_CASE).find(line)
-            HlsVariant(bandwidth, resolution?.groupValues?.get(1)?.toIntOrNull(), resolution?.groupValues?.get(2)?.toIntOrNull(), URI(baseUrl).resolve(path).toString())
+            // V63: bandwidth-only variants carry no RESOLUTION — height
+            // came back null and a picked 480p row downloaded the
+            // highest-bandwidth (720p) variant instead. Take the height
+            // from the variant URL when the manifest does not declare it,
+            // so the download honors the row the user tapped.
+            val urlHeight = variantUrlHeight(path)
+            HlsVariant(
+                bandwidth,
+                resolution?.groupValues?.get(1)?.toIntOrNull(),
+                resolution?.groupValues?.get(2)?.toIntOrNull() ?: urlHeight,
+                URI(baseUrl).resolve(path).toString(),
+            )
         }
     }
 

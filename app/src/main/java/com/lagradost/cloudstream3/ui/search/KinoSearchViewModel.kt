@@ -43,6 +43,13 @@ fun isCncVerseApi(api: com.lagradost.cloudstream3.MainAPI): Boolean =
         api.mainUrl.contains("cncverse", ignoreCase = true) ||
         api.name.contains("CNC Verse", ignoreCase = true)
 
+/** V63: normalized title key for matching a provider row to a TMDB result. */
+fun searchTitleKey(title: String): String =
+    title.lowercase()
+        .replace(Regex("[^\\p{L}\\p{Nd}\\s]"), " ")
+        .replace(Regex("\\s+"), " ")
+        .trim()
+
 fun getSearchRelevanceScore(title: String, query: String): Int {
     // V60: normalize BOTH sides (lowercase, punctuation to spaces,
     // collapsed whitespace) before comparing — "Ramayana: Rise of a
@@ -151,20 +158,52 @@ class KinoSearchViewModel : ViewModel() {
         val providers = cncProviders
         Log.d("SEARCH_DEBUG", "Search providers: ${providers.map { it.name }}")
         val masterList = mutableListOf<KinoSearchResult>()
+        // V63: the plugin types EVERY search result "Anime" (all four
+        // providers build them with newAnimeSearchResponse — verified from
+        // the plugin's dex — and the search URLs carry no type). Recover the
+        // real types from ONE TMDB multi-search that runs BESIDE the
+        // provider calls: movie -> Movie, tv + Animation genre + Japanese
+        // original language -> Anime, other tv -> TvSeries. Rows re-emit
+        // with the fixed types as soon as the call lands; unmatched rows
+        // keep the provider's type. No extra latency, no per-row lookups.
+        val tmdbTypes = java.util.concurrent.ConcurrentHashMap<String, TvType>()
+        fun rowsWithTypes(snapshot: List<KinoSearchResult>) = snapshot.map { row ->
+            tmdbTypes[searchTitleKey(row.name)]?.let { type -> row.copy(type = type) } ?: row
+        }
         try {
             coroutineScope {
+                launch(Dispatchers.IO) {
+                    runCatching {
+                        TMDBApi.create().searchMulti(apiKey = TMDBApi.API_KEY, query = searchQuery)
+                    }.onSuccess { search ->
+                        search.results.forEach { movie ->
+                            val type = when {
+                                movie.media_type.equals("movie", true) -> TvType.Movie
+                                movie.media_type.equals("tv", true) &&
+                                    movie.genre_ids?.contains(16) == true &&
+                                    movie.original_language.equals("ja", true) -> TvType.Anime
+                                movie.media_type.equals("tv", true) -> TvType.TvSeries
+                                else -> null
+                            }
+                            if (type != null) tmdbTypes[searchTitleKey(movie.displayTitle())] = type
+                        }
+                        val snapshot = mutex.withLock { masterList.toList() }
+                        _results.value = sortKinoSearchResults(rowsWithTypes(snapshot), searchQuery)
+                    }
+                }
                 providers.map { api ->
                     launch(Dispatchers.IO) {
                         val providerResults = searchFromProvider(api, searchQuery)
                         if (providerResults.isNotEmpty()) mutex.withLock {
                             masterList.addAll(providerResults)
-                            _results.value = sortKinoSearchResults(masterList, searchQuery)
+                            _results.value = sortKinoSearchResults(rowsWithTypes(masterList), searchQuery)
                         }
                     }
                 }.forEach { it.join() }
             }
         } finally {
-            _results.value = sortKinoSearchResults(masterList, searchQuery)
+            val snapshot = mutex.withLock { masterList.toList() }
+            _results.value = sortKinoSearchResults(rowsWithTypes(snapshot), searchQuery)
             _isLoading.value = false
         }
     }

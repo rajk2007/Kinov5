@@ -409,7 +409,15 @@ fun DownloadOptionsSheet(
             // gate here silently removed 480p/720p/1080p for every series.
             val shouldOfferPresets = unknownOnly && getActualLinkType(link) == "HLS"
             if (shouldOfferPresets) {
-                listOf(0, 480, 720, 1080).map { height ->
+                // V63: only the Auto row survives. The 480p/720p/1080p
+                // presets were FAKE — a stream whose variants could not be
+                // identified cannot honor a picked height, so a 480p tap
+                // still downloaded the best variant (the user picked 480p
+                // and got a 720p file), and every preset row showed the
+                // same master-level size. Real, selectable rows come from
+                // the probe when the manifest or the variant URLs identify
+                // heights.
+                listOf(0).map { height ->
                     QualityOption(
                         "${link.url}|preset-$height",
                         if (height == 0) "Auto (best available)" else "${height}p",

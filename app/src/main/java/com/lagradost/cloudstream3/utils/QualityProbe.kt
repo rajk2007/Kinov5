@@ -21,6 +21,11 @@ import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 
 /** A quality discovered from the media stream rather than from an extractor link name. */
+/** V63: height token in a variant URL — ".../480p/index.m3u8", "..._720p.m3u8". */
+fun variantUrlHeight(url: String): Int? =
+    Regex("(?:^|[^0-9p])(2160|1440|1080|720|480|360|240|144)p(?:[^0-9]|$)", RegexOption.IGNORE_CASE)
+        .find(url)?.groupValues?.get(1)?.toIntOrNull()
+
 data class ProbedQuality(
     val width: Int,
     val height: Int,
@@ -360,9 +365,17 @@ object QualityProbe {
                 val (averageBandwidth, peakBandwidth) = parseHlsBandwidth(line)
                 val effectiveVideoBandwidth = averageBandwidth ?: peakBandwidth
                 val next = lines.drop(index + 1).firstOrNull { it.isNotBlank() && !it.startsWith("#") }
-                if (resolution == null || next == null) return@mapIndexedNotNull null
-                val width = resolution.groupValues[1].toInt()
-                val height = resolution.groupValues[2].toInt()
+                if (next == null) return@mapIndexedNotNull null
+                // V63: bandwidth-only variants (no RESOLUTION) were dropped
+                // here, so the sheet fell back to preset rows the stream can
+                // not deliver (picked 480p, downloaded the best variant).
+                // Recover the height from the variant URL (".../480p/...",
+                // "..._720p.m3u8") so the rows are real; still drop the
+                // variant when nothing identifies its height.
+                val urlHeight = variantUrlHeight(next)
+                if (resolution == null && urlHeight == null) return@mapIndexedNotNull null
+                val width = resolution?.groupValues?.get(1)?.toIntOrNull() ?: 0
+                val height = resolution?.groupValues?.get(2)?.toIntOrNull() ?: urlHeight ?: 0
                 val variantUrl = resolve(response.url, next)
                 async {
                     val variantText = playlistTextCache[variantUrl] ?: runCatching {
@@ -539,8 +552,11 @@ object QualityProbe {
         val topBandwidth = Regex("""BANDWIDTH=(\d+)""", RegexOption.IGNORE_CASE)
             .findAll(masterText).mapNotNull { it.groupValues[1].toLongOrNull() }.maxOrNull()
             ?: return null
-        val firstVariantUri = Regex("""#EXT-X-STREAM-INF[^\n]*\n([^\n#]+)""", RegexOption.IGNORE_CASE)
-            .find(masterText)?.groupValues?.getOrNull(1)?.trim() ?: return null
+        // V63: the TOP-BANDWIDTH variant, not the first — the Auto row
+        // downloads the best variant, so the estimate must measure that one.
+        val firstVariantUri = Regex("""#EXT-X-STREAM-INF[^\n]*BANDWIDTH=(\d+)[^\n]*\n([^\n#]+)""", RegexOption.IGNORE_CASE)
+            .findAll(masterText).maxByOrNull { it.groupValues[1].toLongOrNull() ?: 0L }
+            ?.groupValues?.getOrNull(2)?.trim() ?: return null
         val mediaUrl = resolve(link.url, firstVariantUri)
         val mediaText = playlistTextCache[mediaUrl] ?: runCatching {
             app.get(mediaUrl, headers = headers, allowRedirects = true).also { response ->
@@ -552,8 +568,31 @@ object QualityProbe {
         parseByteRangeTotal(mediaText)?.let { total ->
             if (total > 0L) return total.also { sizeCache[link.url] = it }
         }
-        val duration = videoSegmentEntries(mediaText, mediaUrl).sumOf { it.first }
+        val entries = videoSegmentEntries(mediaText, mediaUrl)
+        val duration = entries.sumOf { it.first }
         if (duration <= 0.0) return null
+        // V63: MEASURE the top variant's real segment bytes instead of
+        // trusting the declared BANDWIDTH — on a real download the bandwidth
+        // math was 35% low (87MB shown, 133.8MB downloaded). Mean bytes over
+        // up to twelve evenly-spread segments scaled by the segment count
+        // (the same shape as the V62 variant extrapolation), plus the audio
+        // rendition's bandwidth estimate; the bandwidth math stays as the
+        // fallback when no HEAD answers.
+        if (entries.size >= 3) {
+            val spread = (0 until 12).map { it * entries.size / 12 }.distinct()
+            val sampled = coroutineScope {
+                spread.map { index -> async { headOrRange(entries[index].second, headers) } }.awaitAll()
+            }.filter { it > 0L }
+            if (sampled.isNotEmpty()) {
+                val videoBytes = (sampled.sum().toDouble() / sampled.size * entries.size).toLong()
+                val audioBytes = if (parseHlsAudioRenditionUris(masterText, link.url).isNotEmpty()) {
+                    ((parseHlsAudioBandwidth(masterText) ?: 128_000L) * duration / 8.0).toLong()
+                } else 0L
+                return (videoBytes + audioBytes).takeIf { it > 0L }?.also {
+                    sizeCache[link.url] = it
+                }
+            }
+        }
         return (topBandwidth * duration / 8.0).toLong().takeIf { it > 0L }?.also {
             sizeCache[link.url] = it
         }

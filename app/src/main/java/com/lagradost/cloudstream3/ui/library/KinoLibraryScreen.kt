@@ -701,11 +701,19 @@ private fun sendDownload(context: Context, path: String, title: String) {
 private fun saveDownloadToGallery(context: Context, path: String, title: String) {
     val file = localFile(path) ?: return
     if (!file.isFile) return
-    val safeName = "${cleanLibraryTitle(title).ifBlank { "download" }}.mp4"
+    // V63: keep the REAL container. HLS downloads whose playlists have no
+    // #EXT-X-MAP are MPEG-TS streams — the downloader names them .ts for
+    // exactly that reason — but this save forced <title>.mp4 + video/mp4, so
+    // gallery players rejected the copy ("cannot play this video") while
+    // Kino's own player sniffs the content and plays it fine. A .ts source
+    // now saves as .ts with video/mp2ts, which Android video players
+    // support natively.
+    val isMpegTs = file.extension.equals("ts", true)
+    val safeName = "${cleanLibraryTitle(title).ifBlank { "download" }}${if (isMpegTs) ".ts" else ".mp4"}"
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
         val values = ContentValues().apply {
             put(MediaStore.Video.Media.DISPLAY_NAME, safeName)
-            put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
+            put(MediaStore.Video.Media.MIME_TYPE, if (isMpegTs) "video/mp2ts" else "video/mp4")
             put(MediaStore.Video.Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES)
             put(MediaStore.Video.Media.IS_PENDING, 1)
         }

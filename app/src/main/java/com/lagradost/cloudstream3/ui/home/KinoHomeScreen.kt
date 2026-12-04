@@ -213,13 +213,18 @@ private fun HeroBanner(
                     // CROPPED TO FILL — the art covers the banner edge to
                     // edge with NO empty side spaces (the user's note),
                     // exactly like the V58 backdrop did.
+                    // V63: show the FULL poster. Crop filled the banner but cut a
+                    // portrait poster down to a slice; Fit keeps the whole art
+                    // visible — the empty sides melt into the Kino black page,
+                    // and the existing top/bottom scrim (no side fades) stays
+                    // exactly as it is.
                     AsyncImage(
                         model = ImageRequest.Builder(context)
                             .data(item.movie.poster_path ?: item.backdropUrl ?: "")
                             .crossfade(300)
                             .build(),
                         contentDescription = item.title,
-                        contentScale = ContentScale.Crop,
+                        contentScale = ContentScale.Fit,
                         modifier = Modifier.fillMaxSize()
                     )
                     // V57: the fade scrim, exactly the details screen
