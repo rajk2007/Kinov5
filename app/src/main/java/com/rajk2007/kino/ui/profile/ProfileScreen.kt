@@ -287,7 +287,7 @@ fun ProfileScreen(onOpenProviders: () -> Unit = {}) {
                                         showLanguagePicker = false
                                     }
                                     .padding(horizontal = 12.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterHorizontally
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(language, color = Color.White, fontSize = 15.sp, modifier = Modifier.weight(1f))
                                 if (language == preferredAudioLabel) Text("✓", color = KinoRed, fontSize = 18.sp)

@@ -292,7 +292,7 @@ class GeneratorPlayer : FullScreenPlayer() {
                 val match = tracks.allAudioTracks.firstOrNull { track ->
                     listOfNotNull(track.language?.lowercase(), track.label?.lowercase()).any { value ->
                         value == preferredLower ||
-                            (iso != null && (value == iso || value.startsWith("$iso-") || value.startsWith("$iso_")))
+                            (iso != null && (value == iso || value.startsWith("$iso-") || value.startsWith("${iso}_")))
                     }
                 }
                 match?.let { player.setPreferredAudioTrack(it.language, it.id, it.formatIndex) }

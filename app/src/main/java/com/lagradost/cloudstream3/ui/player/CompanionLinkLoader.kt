@@ -2,10 +2,13 @@ package com.lagradost.cloudstream3.ui.player
 
 import android.util.Log
 import com.lagradost.cloudstream3.APIHolder
+import com.lagradost.cloudstream3.AnimeLoadResponse
 import com.lagradost.cloudstream3.isMovieType
-import com.lagradost.cloudstream3.EpisodeResponse
 import com.lagradost.cloudstream3.LoadResponse
+import com.lagradost.cloudstream3.MovieSearchResponse
 import com.lagradost.cloudstream3.SearchResponse
+import com.lagradost.cloudstream3.TvSeriesLoadResponse
+import com.lagradost.cloudstream3.TvSeriesSearchResponse
 import com.lagradost.cloudstream3.mvvm.Resource
 import com.lagradost.cloudstream3.ui.APIRepository
 import com.lagradost.cloudstream3.ui.result.ResultEpisode
@@ -93,25 +96,26 @@ object CompanionLinkLoader {
         }
 
         // 2. Pick the best same-type match: title relevance first, then
-        // year agreement. Years that disagree by more than 1 is a
-        // different movie with the same name.
+        // year agreement when the provider's concrete search result has
+        // one. Years that disagree by more than 1 are different titles.
         val match = results
             .filter { response ->
                 val typeOk = if (wantMovie) {
-                    response.type.isMovieType()
+                    response.type?.isMovieType() == true
                 } else {
-                    !response.type.isMovieType() && response.type != com.lagradost.cloudstream3.TvType.NSFW
+                    response.type?.isMovieType() == false && response.type != com.lagradost.cloudstream3.TvType.NSFW
                 }
                 typeOk && com.lagradost.cloudstream3.ui.search.getSearchRelevanceScore(response.name, title) >= MIN_TITLE_SCORE
             }
             .filter { response ->
-                val responseYear = response.year
+                val responseYear = searchYear(response)
                 val pageYear = page.year
                 responseYear == null || pageYear == null || kotlin.math.abs(responseYear - pageYear) <= 1
             }
             .maxByOrNull { response ->
+                val responseYear = searchYear(response)
                 com.lagradost.cloudstream3.ui.search.getSearchRelevanceScore(response.name, title) +
-                    (if (response.year != null && response.year == page.year) 5 else 0)
+                    (if (responseYear != null && responseYear == page.year) 5 else 0)
             }
         if (match == null) {
             Log.d(TAG, "Companion $apiName: no matching title")
@@ -165,11 +169,21 @@ object CompanionLinkLoader {
         val response = withTimeoutOrNull(LOAD_TIMEOUT_MS) {
             (repository.load(matchUrl) as? Resource.Success)?.value
         } ?: return null
-        val episodes = (response as? EpisodeResponse)?.episodes ?: return null
+        val episodes = when (response) {
+            is TvSeriesLoadResponse -> response.episodes
+            is AnimeLoadResponse -> response.episodes.values.flatten()
+            else -> return null
+        }
         val exact = episodes.firstOrNull {
             it.season != null && it.season == episode.season && it.episode == episode.episode
         } ?: episodes.firstOrNull { it.episode == episode.episode } ?: return null
         return exact.data.takeIf { !APIRepository.isInvalidData(it) } ?: matchUrl
+    }
+
+    private fun searchYear(response: SearchResponse): Int? = when (response) {
+        is MovieSearchResponse -> response.year
+        is TvSeriesSearchResponse -> response.year
+        else -> null
     }
 
     /** Cheap name-based quality guess for ranking within a provider — the manifest probe fixes the label later. */
