@@ -288,6 +288,24 @@ class PlayerGeneratorViewModel : ViewModel() {
     private var currentJob: Job? = null
     private var currentStampJob: Job? = null
 
+    /** V64: dedupes links across the generateLinks callback AND the late companion subscription. */
+    private val deliveredLinkUrls = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private var companionKey: Pair<String, Int>? = null
+    private var companionListener: ((com.lagradost.cloudstream3.utils.ExtractorLink) -> Unit)? = null
+
+    private fun unsubscribeCompanionLinks() {
+        companionListener?.let { listener ->
+            companionKey?.let { key -> RepoLinkGenerator.unsubscribeLinks(key, listener) }
+        }
+        companionKey = null
+        companionListener = null
+    }
+
+    override fun onCleared() {
+        unsubscribeCompanionLinks()
+        super.onCleared()
+    }
+
     fun loadStamps(duration: Long) {
         currentStampJob = ioSafe {
             val genState = state.generatorState ?: return@ioSafe
@@ -338,6 +356,29 @@ class PlayerGeneratorViewModel : ViewModel() {
         currentJob?.cancel()
         val index = episodeIndex
 
+        // V64: stop receiving the previous episode's late companion links.
+        unsubscribeCompanionLinks()
+        deliveredLinkUrls.clear()
+
+        // V64: keep receiving companion-provider links that arrive AFTER
+        // generateLinks returns (the generator only waits for them when
+        // the main provider was empty; otherwise they stream in late
+        // while the user is already watching, growing the source list).
+        val episode = generator?.videos?.getOrNull(index) as? ResultEpisode
+        if (generator is RepoLinkGenerator && episode != null) {
+            val key = episode.apiName to episode.id
+            val listener: (com.lagradost.cloudstream3.utils.ExtractorLink) -> Unit = { link ->
+                if (sourceTypes.contains(link.type) && deliveredLinkUrls.add(link.url)) {
+                    modifyState {
+                        add(link to null)
+                    }
+                }
+            }
+            RepoLinkGenerator.subscribeLinks(key, listener)
+            companionKey = key
+            companionListener = listener
+        }
+
         // Clear old data and reset the state
         modifyState {
             VideoState(
@@ -363,10 +404,12 @@ class PlayerGeneratorViewModel : ViewModel() {
                     sourceTypes = sourceTypes,
                     clearCache = forceClearCache,
                     callback = { link ->
-                        if (isActive)
+                        val url = link.first?.url
+                        if (isActive && (url == null || deliveredLinkUrls.add(url))) {
                             modifyState {
                                 add(link)
                             }
+                        }
                     },
                     isCasting = false,
                     offset = index,

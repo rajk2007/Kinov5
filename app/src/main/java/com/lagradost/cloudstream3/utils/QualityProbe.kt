@@ -176,6 +176,7 @@ object QualityProbe {
     private val estimateCache = ConcurrentHashMap<String, Long>()
     private val playlistTextCache = ConcurrentHashMap<String, String>()
     private val hlsHeadSemaphore = Semaphore(32)
+    private val aliveCache = ConcurrentHashMap<String, Boolean>()
 
     suspend fun probeVideoQualities(link: ExtractorLink): List<ProbedQuality> = withContext(Dispatchers.IO) {
         sessionCache[link.url]?.let {
@@ -304,6 +305,32 @@ object QualityProbe {
         }
         audioLanguageCache[link.url] = languages
         languages
+    }
+
+    /**
+     * V64: cheap liveness check for auto-play candidates — an HLS link
+     * is alive when its manifest fetches (with the link's own headers)
+     * and starts with #EXTM3U. Dead or malformed manifests make
+     * ExoPlayer fail with MANIFEST_MALFORMED, so the first-play pick
+     * skips them when a live candidate exists. Results cache by URL.
+     * Non-HLS links (direct .mp4/.mkv) are always considered alive —
+     * there is no cheap manifest to check.
+     */
+    suspend fun isHlsAlive(link: ExtractorLink): Boolean = withContext(Dispatchers.IO) {
+        if (getActualLinkType(link) != "HLS") return@withContext true
+        aliveCache[link.url]?.let { return@withContext it }
+        val alive = try {
+            withTimeoutOrNull(4_000L) {
+                val headers = requestHeaders(link)
+                val text = app.get(link.url, headers = headers, allowRedirects = true).text
+                text.trimStart().startsWith("#EXTM3U")
+            } ?: false
+        } catch (e: Exception) {
+            Log.d(TAG, "isHlsAlive failed for ${link.url.take(120)}: ${e.message}")
+            false
+        }
+        aliveCache[link.url] = alive
+        alive
     }
 
     private fun logLink(link: ExtractorLink) {

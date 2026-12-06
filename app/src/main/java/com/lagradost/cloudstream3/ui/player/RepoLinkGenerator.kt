@@ -17,6 +17,7 @@ import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
@@ -28,6 +29,9 @@ data class Cache(
     var lastCachedTimestamp: Long = unixTime,
     /** If it has fully loaded */
     var saturated: Boolean,
+    /** V64: the companion fan-out (other providers' links for this
+     *  same title) has already started for this episode */
+    var companionStarted: Boolean = false,
 )
 
 class RepoLinkGenerator(
@@ -146,6 +150,86 @@ class RepoLinkGenerator(
                 if (listeners.isEmpty()) subtitleListeners.remove(key, listeners)
             }
         }
+
+        /**
+         * V64: listeners that stay subscribed AFTER generateLinks
+         * returns, so late companion links keep flowing into the player
+         * while the user is already watching (the track sheet's source
+         * list grows live).
+         */
+        private val persistentLinkListeners = ConcurrentHashMap<Pair<String, Int>, CopyOnWriteArrayList<(ExtractorLink) -> Unit>>()
+
+        fun subscribeLinks(key: Pair<String, Int>, listener: (ExtractorLink) -> Unit) {
+            persistentLinkListeners.getOrPut(key) { CopyOnWriteArrayList() }.add(listener)
+        }
+
+        fun unsubscribeLinks(key: Pair<String, Int>, listener: (ExtractorLink) -> Unit) {
+            persistentLinkListeners[key]?.let { listeners ->
+                listeners.remove(listener)
+                if (listeners.isEmpty()) persistentLinkListeners.remove(key, listeners)
+            }
+        }
+
+        /** V64: when the main provider comes back EMPTY, hold the loading
+         *  screen open this long while the companion providers answer. */
+        private const val COMPANION_WAIT_WHEN_EMPTY_MS = 12_000L
+
+        private val inflightCompanionRequests = ConcurrentHashMap<Pair<String, Int>, Deferred<Unit>>()
+
+        /**
+         * V64: search every other enabled provider for this same title
+         * (CompanionLinkLoader) and publish their links as extra sources —
+         * at most once per episode key. Fire-and-forget: generateLinks
+         * only AWAITS the result when the main provider returned nothing.
+         */
+        private fun beginCompanionRequestIfNeeded(
+            key: Pair<String, Int>,
+            page: LoadResponse?,
+            episode: ResultEpisode,
+        ): Deferred<Unit>? {
+            if (page == null) return null
+            val entry = synchronized(cache) {
+                cache[key] ?: Cache(mutableSetOf(), mutableSetOf(), unixTime, false)
+                    .also { cache[key] = it }
+            }
+            synchronized(entry) {
+                if (entry.companionStarted) return inflightCompanionRequests[key]
+                entry.companionStarted = true
+            }
+            val candidate = requestScope.async(start = CoroutineStart.LAZY) {
+                try {
+                    Log.d(TAG, "Starting companion providers for $key")
+                    CompanionLinkLoader.load(
+                        mainApiName = episode.apiName,
+                        page = page,
+                        episode = episode,
+                    ) { link ->
+                        val target = synchronized(cache) { cache[key] } ?: return@load
+                        synchronized(target) {
+                            if (target.linkCache.any { it.url == link.url }) return@load
+                            if (target.linkCache.add(link)) {
+                                target.lastCachedTimestamp = unixTime
+                                linkListeners[key]?.forEach { it(link) }
+                                persistentLinkListeners[key]?.forEach { it(link) }
+                            }
+                        }
+                    }
+                    Log.d(TAG, "Companion providers finished for $key")
+                } catch (error: Exception) {
+                    Log.d(TAG, "Companion providers failed for $key", error)
+                } finally {
+                    inflightCompanionRequests.remove(key)
+                }
+                Unit
+            }
+            val existing = inflightCompanionRequests.putIfAbsent(key, candidate)
+            if (existing != null) {
+                candidate.cancel()
+                return existing
+            }
+            candidate.start()
+            return candidate
+        }
     }
 
     override val hasCache = true
@@ -182,12 +266,21 @@ class RepoLinkGenerator(
                 currentCache.linkCache.clear()
                 currentCache.subtitleCache.clear()
                 currentCache.saturated = false
+                // V64: a forced clear re-enables the companion fan-out.
+                currentCache.companionStarted = false
             }
             currentCache.linkCache.forEach { link ->
                 deliverLink(link)
             }
             currentCache.subtitleCache.forEach { deliverSubtitle(it) }
-            if (currentCache.saturated && !clearCache) return true
+            if (currentCache.saturated && !clearCache) {
+                // V64: this cache was seeded by the details screen, so
+                // the main provider will not be re-requested — kick the
+                // companion providers anyway so their links still reach
+                // the player through the persistent subscription.
+                beginCompanionRequestIfNeeded(key, page, current)
+                return true
+            }
         }
 
         val linkListener: (ExtractorLink) -> Unit = ::deliverLink
@@ -202,8 +295,25 @@ class RepoLinkGenerator(
                 }
                 currentCache.subtitleCache.forEach { deliverSubtitle(it) }
             }
-            beginOrAttachLinkRequest(current.apiName, current.id, current.data, currentApi).await()
+            val mainRequest = beginOrAttachLinkRequest(current.apiName, current.id, current.data, currentApi)
+            // V64: search the other enabled providers beside the main one.
+            val companionRequest = beginCompanionRequestIfNeeded(key, page, current)
+            mainRequest.await()
+            val mainLinkCount = synchronized(currentCache) { currentCache.linkCache.size }
+            if (mainLinkCount == 0) {
+                // V64: the main provider found nothing — wait for the
+                // other providers before the player declares "no links
+                // found". Their links stream in as they arrive.
+                companionRequest?.let { request ->
+                    withTimeoutOrNull(COMPANION_WAIT_WHEN_EMPTY_MS) { request.await() }
+                }
+                Log.d(TAG, "Main provider empty for $key; after companions: ${synchronized(currentCache) { currentCache.linkCache.size }} links")
+            }
             synchronized(currentCache) {
+                // V64: companions may have delivered when the main was
+                // empty — saturated means "this episode HAS links".
+                currentCache.saturated = currentCache.linkCache.isNotEmpty()
+                currentCache.lastCachedTimestamp = unixTime
                 currentCache.linkCache.forEach(::deliverLink)
                 return currentCache.saturated
             }

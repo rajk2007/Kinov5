@@ -58,6 +58,7 @@ import com.lagradost.cloudstream3.MainActivity
 import com.lagradost.cloudstream3.R
 import com.lagradost.cloudstream3.TvType
 import com.lagradost.cloudstream3.amap
+import com.lagradost.cloudstream3.utils.QualityProbe
 import com.lagradost.cloudstream3.databinding.DialogOnlineSubtitlesBinding
 import com.lagradost.cloudstream3.databinding.FragmentPlayerBinding
 import com.lagradost.cloudstream3.databinding.PlayerSelectSourceAndSubsBinding
@@ -181,10 +182,13 @@ class GeneratorPlayer : FullScreenPlayer() {
     private fun filterKdesaSourceLinks(
         links: List<Pair<ExtractorLink?, ExtractorUri?>>
     ): List<Pair<ExtractorLink?, ExtractorUri?>> {
-        // V42: user-curated shortlist — Orion, BigBang and pure-language rows
-        // preferred. This method also feeds startPlayer()/nextMirror(), so it
-        // must NEVER return an empty list for playable content: when a title
-        // has none of the shortlisted sources, keep every non-torrent link.
+        // V42/V64: drop ONLY the rejected KDesa mirrors and torrents.
+        // Everything else stays playable — including the arbitrary names
+        // other providers emit ("Sweetfox. Vidout.1080p",
+        // "Vidly.multi-dub.1080p"), which are the companion links V64
+        // merges in. This method also feeds startPlayer()/nextMirror(),
+        // so it must NEVER return an empty list for playable content:
+        // when a title has no kept source, keep every non-torrent link.
         val nonTorrent = links.filter { (link, _) ->
             link == null || (
                 link.type != com.lagradost.cloudstream3.utils.ExtractorLinkType.TORRENT &&
@@ -192,19 +196,18 @@ class GeneratorPlayer : FullScreenPlayer() {
                 )
         }
         val allowed = nonTorrent.filter { (link, _) ->
-            link == null || com.lagradost.cloudstream3.ui.result.isKinoAllowedSource(link.name)
+            link == null || com.lagradost.cloudstream3.ui.result.isKinoPlaybackSource(link.name)
         }
-        // V59: playback STARTS on the Vexon stream when there is one. The
-        // shortlist used to come back in quality-profile order, so the
-        // player began on some other source and the user had to open the
-        // track sheet and switch to "Vexon" by hand before its language
-        // tracks appeared. This order feeds startPlayer() (the initial
-        // load picks the first row), nextMirror() (the fallback chain
-        // Vexon -> Orion -> BigBang) and the track sheet's source list —
-        // one order everywhere.
+        // V64: one order everywhere (startPlayer's first pick,
+        // nextMirror's fallback chain, the track sheet's source list):
+        // multi-audio masters first (Vexon, the CNC studios,
+        // "multi-dub" rows), then rows that NAME the preferred language
+        // ("Orion · Hindi", "Vidy.delhi.hindi"), then original-audio
+        // mirrors (BigBang), then other languages, then unknowns. The
+        // preferred language is a setting (default Hindi).
         val pool = if (allowed.isNotEmpty()) allowed else nonTorrent
         return pool.sortedBy { (link, uri) ->
-            com.lagradost.cloudstream3.ui.result.kdesaSourceTier(link?.name ?: uri?.name)
+            com.lagradost.cloudstream3.ui.result.kinoLinkLanguageTier(link?.name ?: uri?.name)
         }
     }
     private val nextMeta: Any? get() = viewModel.state.generatorState?.nextMeta
@@ -278,6 +281,22 @@ class GeneratorPlayer : FullScreenPlayer() {
         // Otherwise, it may give some users audio track init failed!
         if (tracks.allAudioTracks.any { it.language == preferredAudioTrackLanguage }) {
             player.setPreferredAudioTrack(preferredAudioTrackLanguage)
+        } else if (preferredAudioTrackLanguage == null) {
+            // V64: the user has not chosen a track yet — start
+            // multi-audio streams on the preferred language (default
+            // Hindi) when its track is present.
+            val preferredName = com.lagradost.cloudstream3.ui.result.kinoPreferredAudioLanguage()
+            if (preferredName != "Any") {
+                val preferredLower = preferredName.lowercase()
+                val iso = com.lagradost.cloudstream3.ui.result.kinoPreferredAudioIso(preferredName)
+                val match = tracks.allAudioTracks.firstOrNull { track ->
+                    listOfNotNull(track.language?.lowercase(), track.label?.lowercase()).any { value ->
+                        value == preferredLower ||
+                            (iso != null && (value == iso || value.startsWith("$iso-") || value.startsWith("$iso_")))
+                    }
+                }
+                match?.let { player.setPreferredAudioTrack(it.language, it.id, it.formatIndex) }
+            }
         }
         updatePlayerInfo()
     }
@@ -1186,25 +1205,64 @@ class GeneratorPlayer : FullScreenPlayer() {
         activity?.popCurrentPage()
     }
 
+    /** V64: the pause between the first link arriving and the first
+     *  pick, so sibling sources from the same provider's loadLinks (and
+     *  the fastest companion providers) join the pool before the best
+     *  source is chosen. */
+    private val startSettleMs = 1_200L
+
+    /** V64: the scheduled first pick — scheduled once per episode, canceled on release/destroy. */
+    private var pendingStartJob: Job? = null
+
     private fun startPlayer() {
         // We don't want double load when you skip loading
         if (isPlayerActive.get()) {
             return
         }
-
-        val links = filterKdesaSourceLinks(viewModel.state.sortLinks(currentQualityProfile))
-        if (links.isEmpty()) {
-            noLinksFound()
-            return
+        // V64: once per episode, let the pool settle briefly, then pick
+        // the best source (companion providers keep streaming in later —
+        // they enrich the source list, not this first pick).
+        if (pendingStartJob?.isActive == true) return
+        pendingStartJob = ioSafe {
+            delay(startSettleMs)
+            val links = filterKdesaSourceLinks(viewModel.state.sortLinks(currentQualityProfile))
+            val pick = pickFirstPlayable(links)
+            runOnMainThread {
+                if (links.isEmpty()) {
+                    noLinksFound()
+                    return@runOnMainThread
+                }
+                // Atomic operation to prevent double loading
+                if (isPlayerActive.compareAndSet(false, true)) {
+                    loadLink(pick ?: links.first(), false)
+                    showPlayerMetadata()
+                }
+            }
         }
-        // Atomic operation to prevent double loading
-        if (!isPlayerActive.compareAndSet(false, true)) {
-            return
-        }
-        loadLink(links.first(), false)
-        showPlayerMetadata()
     }
 
+    /**
+     * V64: checks the top HLS candidates in parallel (up to 4, 4s
+     * budget each) and returns the first one whose manifest really
+     * starts with #EXTM3U — a dead or malformed manifest (Orion's
+     * MANIFEST_MALFORMED) never auto-plays while a live one exists.
+     * Returns null when nothing is confirmed alive or nothing is
+     * checkable: the caller falls back to the first link anyway —
+     * never "no links found" while a possibly working link exists.
+     */
+    private suspend fun pickFirstPlayable(
+        links: List<Pair<ExtractorLink?, ExtractorUri?>>
+    ): Pair<ExtractorLink?, ExtractorUri?>? {
+        val hlsCandidates = links.take(4).filter { (link, _) ->
+            link?.type == com.lagradost.cloudstream3.utils.ExtractorLinkType.M3U8
+        }
+        if (hlsCandidates.isEmpty()) return null
+        val alive = hlsCandidates.amap { (link, _) ->
+            link != null && QualityProbe.isHlsAlive(link)
+        }
+        val index = alive.indexOfFirst { it }
+        return if (index >= 0) hlsCandidates[index] else null
+    }
     private fun showPlayerMetadata() {
         val overlay = playerBinding?.playerMetadataScrim ?: return
 
@@ -1292,6 +1350,7 @@ class GeneratorPlayer : FullScreenPlayer() {
     override fun onDestroy() {
         ResultFragment.updateUI()
         currentVerifyLink?.cancel()
+        pendingStartJob?.cancel()
         super.onDestroy()
     }
 
@@ -1805,6 +1864,7 @@ class GeneratorPlayer : FullScreenPlayer() {
 
     @MainThread
     fun releasePlayer() {
+        pendingStartJob?.cancel()
         player.release()
         currentSelectedSubtitles = null
         currentSelectedLink = null

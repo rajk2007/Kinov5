@@ -72,7 +72,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
+import com.lagradost.cloudstream3.CloudStreamApp
 import com.lagradost.cloudstream3.R
+import com.lagradost.cloudstream3.ui.result.kinoAudioLanguageOptions
 import com.rajk2007.kino.debug.DebugDiagnosticsActivity
 import kotlin.random.Random
 
@@ -91,7 +93,7 @@ private val KinoMuted = Color(0xFF9A9A9F)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ProfileScreen() {
+fun ProfileScreen(onOpenProviders: () -> Unit = {}) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val prefs = remember { context.getSharedPreferences(PROFILE_PREFS, 0) }
     val guestNumber = remember {
@@ -119,6 +121,9 @@ fun ProfileScreen() {
     var showDelete by remember { mutableStateOf(false) }
     val displayName = name.ifBlank { "Guest-$guestNumber" }
     val isGuest = email.isBlank()
+    var preferredAudioLabel by remember { mutableStateOf(CloudStreamApp.getKey("kino", "preferred_audio_language", "Hindi") ?: "Hindi") }
+    var mergeProviders by remember { mutableStateOf(CloudStreamApp.getKey("kino", "merge_other_providers", true) ?: true) }
+    var showLanguagePicker by remember { mutableStateOf(false) }
 
     fun saveProfile(newName: String) {
         name = newName.trim()
@@ -152,6 +157,11 @@ fun ProfileScreen() {
             }
             item {
                 ProfileSection("PLAYBACK", Icons.Default.PlayArrow) {
+                    ProfileRow("Preferred audio language", preferredAudioLabel, Icons.Default.PlayArrow) { showLanguagePicker = true }
+                    ProfileSwitchRow("Merge links from other providers", Icons.Default.PlayArrow, mergeProviders) {
+                        mergeProviders = it
+                        CloudStreamApp.setKey("kino", "merge_other_providers", it)
+                    }
                     ProfileSwitchRow("Autoplay next episode", Icons.Default.PlayArrow, autoplay) { autoplay = it }
                     ProfileSwitchRow("Skip intros automatically", Icons.Default.PlayArrow, skipIntros) { skipIntros = it }
                 }
@@ -163,6 +173,7 @@ fun ProfileScreen() {
             }
             item {
                 ProfileSection("PREFERENCES", Icons.Default.Settings) {
+                    ProfileRow("Providers (video sources)", "On / Off", Icons.Default.Settings) { onOpenProviders() }
                     ProfileRow("Subtitles/CC Language", "English", Icons.Default.Settings) {}
                     ProfileSwitchRow("Closed Captions", Icons.Default.Settings, closedCaptions) { closedCaptions = it }
                 }
@@ -254,6 +265,39 @@ fun ProfileScreen() {
                     }) { Text("Delete", color = KinoRed) }
                 },
                 dismissButton = { TextButton(onClick = { showDelete = false }) { Text("Cancel", color = Color.White) } }
+            )
+        }
+
+        if (showLanguagePicker) {
+            AlertDialog(
+                onDismissRequest = { showLanguagePicker = false },
+                containerColor = KinoSurfaceRaised,
+                title = { Text("Preferred audio language", color = Color.White) },
+                text = {
+                    Column {
+                        kinoAudioLanguageOptions.forEach { language ->
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (language == preferredAudioLabel) Color(0x33E50914) else Color.Transparent)
+                                    .clickable {
+                                        preferredAudioLabel = language
+                                        CloudStreamApp.setKey("kino", "preferred_audio_language", language)
+                                        showLanguagePicker = false
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                Text(language, color = Color.White, fontSize = 15.sp, modifier = Modifier.weight(1f))
+                                if (language == preferredAudioLabel) Text("✓", color = KinoRed, fontSize = 18.sp)
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { showLanguagePicker = false }) { Text("Close", color = KinoMuted) }
+                }
             )
         }
     }

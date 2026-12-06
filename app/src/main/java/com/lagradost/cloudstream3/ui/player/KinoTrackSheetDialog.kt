@@ -370,14 +370,11 @@ class KinoTrackSheetDialog(
         if (selected) setColor(red) else { setColor(Color.TRANSPARENT); setStroke(dp(1), gray) }
     }
 
-    /** V58: the source rows' order — Vexon first, then Orion, then the
-     *  original-language providers (BigBang), then everything else. */
-    private fun sourceTier(name: String?): Int = when {
-        name?.contains("Vexon", ignoreCase = true) == true -> 0
-        name?.contains("Orion", ignoreCase = true) == true -> 1
-        kdesaLanguageLabel(name ?: "") != null -> 2
-        else -> 3
-    }
+    /** V64: the source rows' order — one order with the player's pick
+     *  (kinoLinkLanguageTier): multi-audio masters first, then the
+     *  preferred language's rows, then original audio, then the rest. */
+    private fun sourceTier(name: String?): Int =
+        com.lagradost.cloudstream3.ui.result.kinoLinkLanguageTier(name)
 
     /** V58: a source row says WHO the source is — "BigBang", "Vexon",
      *  "Orion · Hindi" — instead of every provider collapsing to "Original". */
