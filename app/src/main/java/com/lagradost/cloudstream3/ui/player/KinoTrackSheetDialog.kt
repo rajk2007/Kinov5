@@ -37,6 +37,9 @@ class KinoTrackSheetDialog(
     private val selectedSubtitle: SubtitleData? = null,
     private val subtitlesEnabled: Boolean = true,
     private val sources: List<VideoLink> = emptyList(),
+    /** V64.1: what each other provider returned for this episode
+     *  ("Kdesa: matched \"Jawan\" → 3 links"). */
+    private val companionReport: List<String> = emptyList(),
     private val selectedSource: VideoLink? = null,
     private val initialSubtitles: Boolean = false,
     private val onAudioSelected: (AudioTrack) -> Unit = {},
@@ -177,6 +180,19 @@ class KinoTrackSheetDialog(
                 it.performHapticFeedback(android.view.HapticFeedbackConstants.CONTEXT_CLICK)
                 onSourceSelected(source)
                 dismiss()
+            }
+        }
+        // V64.1: what the merge found, right where the user looks — so
+        // a missing provider is visible instead of silent.
+        if (companionReport.isNotEmpty()) {
+            binding.sheetContent.addView(sectionLabel("Also searched (other providers)"))
+            companionReport.forEach { line ->
+                binding.sheetContent.addView(android.widget.TextView(context).apply {
+                    text = line
+                    textSize = 12f
+                    setTextColor(0x99FFFFFF.toInt())
+                    setPadding(dp(16), dp(2), dp(16), dp(2))
+                })
             }
         }
     }

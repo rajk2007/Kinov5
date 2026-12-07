@@ -56,6 +56,7 @@ object CompanionLinkLoader {
         mainApiName: String,
         page: LoadResponse,
         episode: ResultEpisode,
+        onReport: (String) -> Unit,
         deliver: (ExtractorLink) -> Unit,
     ) {
         if (!kinoMergeOtherProviders()) return
@@ -67,9 +68,9 @@ object CompanionLinkLoader {
             providers.forEach { api ->
                 launch(Dispatchers.IO) {
                     try {
-                        loadFromProvider(api.name, title, page, episode, deliver)
+                        loadFromProvider(api.name, title, page, episode, onReport, deliver)
                     } catch (e: Exception) {
-                        Log.d(TAG, "Companion ${api.name} failed: ${e.message}")
+                        onReport("${api.name}: failed — ${e.message}")
                     }
                 }
             }
@@ -81,6 +82,7 @@ object CompanionLinkLoader {
         title: String,
         page: LoadResponse,
         episode: ResultEpisode,
+        onReport: (String) -> Unit,
         deliver: (ExtractorLink) -> Unit,
     ) {
         val api = APIHolder.getApiFromNameNull(apiName) ?: return
@@ -91,7 +93,7 @@ object CompanionLinkLoader {
         val results: List<SearchResponse> = withTimeoutOrNull(SEARCH_TIMEOUT_MS) {
             (repository.search(title, 1) as? Resource.Success)?.value?.items
         } ?: run {
-            Log.d(TAG, "Companion $apiName: search empty/timeout")
+            onReport("$apiName: search empty/timeout")
             return
         }
 
@@ -118,7 +120,7 @@ object CompanionLinkLoader {
                     (if (responseYear != null && responseYear == page.year) 5 else 0)
             }
         if (match == null) {
-            Log.d(TAG, "Companion $apiName: no matching title")
+            onReport("$apiName: no matching title")
             return
         }
 
@@ -155,7 +157,7 @@ object CompanionLinkLoader {
                     .thenByDescending { nameQualityScore(it) }
             )
             .take(MAX_LINKS_PER_PROVIDER)
-        Log.d(TAG, "Companion $apiName matched \"${match.name}\" -> ${top.size} links")
+        onReport("$apiName: matched \"${match.name}\" → ${top.size} links")
         top.forEach(deliver)
     }
 

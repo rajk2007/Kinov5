@@ -76,11 +76,18 @@ fun getSearchRelevanceScore(title: String, query: String): Int {
     }
 }
 
+/** V64.1: the row a title opens from when several providers have it:
+ *  the CNC studios first, then Kdesa, then Eclipsia, then everything
+ *  else. The relevance score still decides first — this only breaks
+ *  ties. (V64's playback merge adds the other providers' links at play
+ *  time anyway, so the row choice loses nothing.) */
 fun getProviderPriority(apiName: String): Int {
     val name = apiName.lowercase()
     return when {
-        name.contains("vegamovies") || name.contains("vega movies") || name.contains("vegamovie") -> 1
-        else -> 2
+        com.lagradost.cloudstream3.ui.result.isCncProviderName(name) -> 0
+        name.contains("kdesa") || name.contains("7movies") -> 1
+        name.contains("eclipsia") -> 2
+        else -> 3
     }
 }
 
@@ -143,32 +150,41 @@ class KinoSearchViewModel : ViewModel() {
     private suspend fun searchProviders(searchQuery: String) {
         _isLoading.value = true
         _results.value = emptyList()
-        // V61: the CNC Verse plugin registers FOUR providers — search
-        // them ALL, in parallel (each call already has its own timeout).
-        // The old code waited up to 30s for ONE provider named "CNC
-        // Verse" (which does not exist), then handed the search an EMPTY
-        // provider list — so the spinner spun forever and no result ever
-        // appeared.
-        var cncProviders = APIHolder.apis.filter { isCncVerseApi(it) }
-        repeat(60) {
-            if (cncProviders.isNotEmpty()) return@repeat
+        // V64.1: search EVERY enabled provider — the CNC studios,
+        // Kdesa, Eclipsia, anything installed and enabled — not just
+        // the CNC ones. A movie the CNC mirrors lack still appears if
+        // any other provider has it.
+        var allProviders = APIHolder.apis.toList()
+        // Plugin loading is async at startup; wait briefly for
+        // providers to appear before searching.
+        repeat(20) {
+            if (allProviders.isNotEmpty()) return@repeat
             kotlinx.coroutines.delay(500)
-            cncProviders = APIHolder.apis.filter { isCncVerseApi(it) }
+            allProviders = APIHolder.apis.toList()
         }
-        val providers = cncProviders
+        val providers = allProviders
         Log.d("SEARCH_DEBUG", "Search providers: ${providers.map { it.name }}")
         val masterList = mutableListOf<KinoSearchResult>()
-        // V63: the plugin types EVERY search result "Anime" (all four
-        // providers build them with newAnimeSearchResponse — verified from
-        // the plugin's dex — and the search URLs carry no type). Recover the
-        // real types from ONE TMDB multi-search that runs BESIDE the
-        // provider calls: movie -> Movie, tv + Animation genre + Japanese
-        // original language -> Anime, other tv -> TvSeries. Rows re-emit
-        // with the fixed types as soon as the call lands; unmatched rows
-        // keep the provider's type. No extra latency, no per-row lookups.
+        // V63: the CNC plugin types EVERY search result "Anime" — the
+        // real types are recovered from ONE TMDB multi-search running
+        // BESIDE the provider calls (movie -> Movie, tv + Animation
+        // genre + Japanese original language -> Anime, other tv ->
+        // TvSeries). Rows re-emit with the fixed types as soon as the
+        // call lands; unmatched rows keep the provider's type.
         val tmdbTypes = java.util.concurrent.ConcurrentHashMap<String, TvType>()
         fun rowsWithTypes(snapshot: List<KinoSearchResult>) = snapshot.map { row ->
             tmdbTypes[searchTitleKey(row.name)]?.let { type -> row.copy(type = type) } ?: row
+        }
+        // V64.1: one row per title — when several providers return the
+        // same movie, keep the row of the highest-priority provider
+        // (CNC -> Kdesa -> Eclipsia -> others). The playback merge
+        // brings the other providers' links in at play time, so
+        // collapsing the duplicates loses nothing.
+        fun dedupe(rows: List<KinoSearchResult>): List<KinoSearchResult> =
+            rows.groupBy { searchTitleKey(it.name) to it.type }
+                .map { (_, group) -> group.minByOrNull { getProviderPriority(it.apiName) }!! }
+        fun emit(snapshot: List<KinoSearchResult>) {
+            _results.value = sortKinoSearchResults(dedupe(rowsWithTypes(snapshot)), searchQuery)
         }
         try {
             coroutineScope {
@@ -188,7 +204,7 @@ class KinoSearchViewModel : ViewModel() {
                             if (type != null) tmdbTypes[searchTitleKey(movie.displayTitle())] = type
                         }
                         val snapshot = mutex.withLock { masterList.toList() }
-                        _results.value = sortKinoSearchResults(rowsWithTypes(snapshot), searchQuery)
+                        emit(snapshot)
                     }
                 }
                 providers.map { api ->
@@ -196,14 +212,14 @@ class KinoSearchViewModel : ViewModel() {
                         val providerResults = searchFromProvider(api, searchQuery)
                         if (providerResults.isNotEmpty()) mutex.withLock {
                             masterList.addAll(providerResults)
-                            _results.value = sortKinoSearchResults(rowsWithTypes(masterList), searchQuery)
+                            emit(masterList)
                         }
                     }
                 }.forEach { it.join() }
             }
         } finally {
             val snapshot = mutex.withLock { masterList.toList() }
-            _results.value = sortKinoSearchResults(rowsWithTypes(snapshot), searchQuery)
+            emit(snapshot)
             _isLoading.value = false
         }
     }

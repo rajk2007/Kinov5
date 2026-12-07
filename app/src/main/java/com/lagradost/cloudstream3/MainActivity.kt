@@ -488,78 +488,86 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
     }
 
     private fun autoInstallRepositories() {
-        // V60: Kdesa is REPLACED completely by CNC Verse (All Language)
-        // from the CNC repo. The provider ships as a runtime extension,
-        // so this bootstrap now installs CNC Verse and removes every
-        // trace of Kdesa: its repository, and any installed Kdesa
-        // extension files. The prefs file moves to kino_setup_v20 so
-        // existing installs run the swap once.
-        val prefs = getSharedPreferences("kino_setup_v20", MODE_PRIVATE)
-        val cncRepoUrl = "https://raw.githubusercontent.com/NivinCNC/CNCVerse-Cloud-Stream-Extension/refs/heads/builds/CNC.json"
-        // V61: the CNC Verse plugin registers FOUR providers (the Netflix /
-        // Prime Video / Hotstar / Disney mirrors — verified from the
-        // plugin's dex); none is NAMED "CNC Verse", so the old name lookup
-        // never matched and the setup re-ran on every single launch. Match
-        // the plugin itself (class package / mainUrl) instead.
-        val hasCncVerse = APIHolder.apis.any { isCncVerseApi(it) }
-        if (hasCncVerse && prefs.getBoolean("cnc_installed_v20", false)) return
+        // V64.1: Kino is multi-provider now. This bootstrap installs ALL
+        // THREE providers — CNC Verse (the studio mirrors), Kdesa (the
+        // Vexon/Orion/BigBang multi-audio source) and Eclipsia (the wide
+        // TMDB-based one) — and removes the junk repositories the old
+        // first-launch used to add. V64's playback merge and the search
+        // use whatever is installed and enabled, so a fresh install must
+        // get all of them without manual steps. The prefs file moves to
+        // kino_setup_v21 so EVERY existing install runs this once: junk
+        // repos are removed, Kdesa and Eclipsia get installed.
+        val prefs = getSharedPreferences("kino_setup_v21", MODE_PRIVATE)
+        if (prefs.getBoolean("providers_installed_v21", false)) return
         ioSafe {
-            withContext(Dispatchers.Main) { showToast("Setting up CNC Verse...") }
+            withContext(Dispatchers.Main) { showToast("Setting up providers...") }
             try {
-                // remove the repositories that shipped Kdesa (Raghav) and
-                // the legacy ones — the CNC repo is none of them, so it is
-                // never removed here
+                // 1. Remove the junk repositories: the two the old
+                // first-launch added, and the legacy ones. The raghav
+                // repo URL contains "KSHITIJ8473" and MUST stay — do not
+                // filter it out (the old v20 setup did, wrongly).
+                val junkRepoUrls = listOf(
+                    "recloudstream/extensions",
+                    "self-similarity/MegaRepo",
+                    "Faisal0786",
+                )
                 RepositoryManager.getRepositories()
-                    .filter { repo ->
-                        repo.url.contains("KSHITIJ8473", ignoreCase = true) ||
-                            repo.url.contains("Faisal0786", ignoreCase = true) ||
-                            repo.url.contains("Desi", ignoreCase = true)
-                    }
+                    .filter { repo -> junkRepoUrls.any { repo.url.contains(it, ignoreCase = true) } }
                     .forEach { oldRepo ->
                         RepositoryManager.removeRepository(this@MainActivity, oldRepo)
-                        Log.i(TAG, "Removed old repository: ${oldRepo.name}")
+                        Log.i(TAG, "Removed junk repository: ${oldRepo.name}")
                     }
-                if (RepositoryManager.getRepositories().none { it.url == cncRepoUrl }) {
-                    RepositoryManager.addRepository(RepositoryData(name = "CNC Repo (All Language)", url = cncRepoUrl))
-                    Log.i(TAG, "Added CNC repository")
-                }
-                RepositoryManager.getRepoPlugins(cncRepoUrl)?.forEach { (repoUrl, sitePlugin) ->
-                    // EXACTLY "CNC Verse" — the repo also lists "CNC Verse Mobile", which must NOT be installed
-                    val isCncVerse = sitePlugin.name == "CNC Verse" || sitePlugin.internalName == "CNC Verse"
-                    if (isCncVerse) {
-                        Log.i(TAG, "Installing CNC Verse extension: ${sitePlugin.name} (${sitePlugin.internalName})")
-                        val installed = runCatching {
-                            PluginManager.downloadPlugin(
-                                activity = this@MainActivity,
-                                pluginUrl = sitePlugin.url,
-                                pluginHash = sitePlugin.fileHash,
-                                internalName = sitePlugin.internalName,
-                                repositoryUrl = repoUrl,
-                                loadPlugin = true
-                            )
-                        }.getOrElse { logError(it); false }
-                        Log.i(TAG, "Installed ${sitePlugin.name}: $installed")
+
+                // 2. Add the three provider repositories.
+                val providerRepos = listOf(
+                    RepositoryData(
+                        name = "CNC Repo (All Language)",
+                        url = "https://raw.githubusercontent.com/NivinCNC/CNCVerse-Cloud-Stream-Extension/refs/heads/builds/CNC.json"
+                    ),
+                    RepositoryData(
+                        name = "Kdesa Repo",
+                        url = "https://raw.githubusercontent.com/KSHITIJ8473/raghav/builds/repo.json"
+                    ),
+                    RepositoryData(
+                        name = "Eclipsia Repo",
+                        url = "https://codefloe.com/eclipsia/cloudstream/raw/branch/main/repo.json"
+                    ),
+                )
+                providerRepos.forEach { repo ->
+                    if (RepositoryManager.getRepositories().none { it.url == repo.url }) {
+                        RepositoryManager.addRepository(repo)
+                        Log.i(TAG, "Added repository: ${repo.name}")
                     }
                 }
-                // Kdesa COMPLETELY gone: its repo is removed above; delete
-                // any installed Kdesa extension files (and the legacy junk)
-                val pluginsFolder = File(filesDir, RepositoryManager.ONLINE_PLUGINS_FOLDER)
-                if (pluginsFolder.exists()) {
-                    pluginsFolder.walkBottomUp().forEach { file ->
-                        if (file.isFile && (file.extension.equals("cs3", true) || file.extension.equals("jar", true)) &&
-                            (file.name.contains("Kdesa", ignoreCase = true) ||
-                                file.name.contains("K Desa", ignoreCase = true) ||
-                                file.name.contains("Vegamovies", ignoreCase = true) ||
-                                file.name.contains("NetNaija", ignoreCase = true))) {
-                            if (file.delete()) Log.i(TAG, "Deleted old plugin: ${file.name}")
+
+                // 3. Install each provider's plugin — EXACT names only:
+                // the raghav repo also lists ~37 other plugins, the CNC
+                // repo lists "CNC Verse Mobile", and the Eclipsia repo
+                // lists EclipsiaAnime/EclipsiaBDIX/LiveSports/NetMirror —
+                // none of those belong.
+                val wantedPlugins = setOf("CNC Verse", "Kdesa", "Eclipsia")
+                providerRepos.forEach { repoData ->
+                    RepositoryManager.getRepoPlugins(repoData.url)?.forEach { (repoUrl, sitePlugin) ->
+                        if (sitePlugin.name in wantedPlugins || sitePlugin.internalName in wantedPlugins) {
+                            Log.i(TAG, "Installing ${sitePlugin.name} from ${repoData.name}")
+                            val installed = runCatching {
+                                PluginManager.downloadPlugin(
+                                    activity = this@MainActivity,
+                                    pluginUrl = sitePlugin.url,
+                                    pluginHash = sitePlugin.fileHash,
+                                    internalName = sitePlugin.internalName,
+                                    repositoryUrl = repoUrl,
+                                    loadPlugin = true
+                                )
+                            }.getOrElse { logError(it); false }
+                            Log.i(TAG, "Installed ${sitePlugin.name}: $installed")
                         }
                     }
                 }
+
                 PluginManager.___DO_NOT_CALL_FROM_A_PLUGIN_loadAllOnlinePlugins(this@MainActivity)
-                val cncLoaded = APIHolder.allProviders.any { isCncVerseApi(it) }
-                Log.i(TAG, "CNC Verse loaded: $cncLoaded")
                 Log.i(TAG, "All providers: ${APIHolder.allProviders.map { it.name }}")
-                if (cncLoaded) prefs.edit().putBoolean("cnc_installed_v20", true).apply()
+                prefs.edit().putBoolean("providers_installed_v21", true).apply()
                 withContext(Dispatchers.Main) {
                     onAllPluginsLoaded(true)
                     afterPluginsLoadedEvent.invoke(true)
@@ -567,7 +575,7 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
                 }
             } catch (e: Exception) {
                 logError(e)
-                Log.e(TAG, "Error installing CNC Verse repository: ${e.message}")
+                Log.e(TAG, "Error installing providers: ${e.message}")
             }
         }
     }
@@ -2168,10 +2176,10 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
             val hasInstalledRepos = getKey<Boolean>(firstLaunchKey) == true && RepositoryManager.getRepositories().isNotEmpty()
             
             if (!hasInstalledRepos) {
-                val defaultRepos = listOf(
-                    RepositoryData(name = "CloudStream Extensions", url = "https://raw.githubusercontent.com/recloudstream/extensions/master/repo.json"),
-                    RepositoryData(name = "Mega Repository", url = "https://raw.githubusercontent.com/self-similarity/MegaRepo/builds/repo.json")
-                )
+                // V64.1: repo setup moved to autoInstallRepositories()
+                // (setup v21) — it adds the three provider repos and
+                // removes the junk ones. Nothing to do here anymore.
+                val defaultRepos = listOf<RepositoryData>()
                 
                 defaultRepos.forEach { repo ->
                     try {

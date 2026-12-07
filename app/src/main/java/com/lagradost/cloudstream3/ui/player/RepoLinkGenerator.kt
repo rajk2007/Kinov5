@@ -170,6 +170,13 @@ class RepoLinkGenerator(
             }
         }
 
+        /** V64.1: per-episode report of what the companion merge found,
+         *  shown in the track sheet under the source rows. */
+        private val companionReports = ConcurrentHashMap<Pair<String, Int>, CopyOnWriteArrayList<String>>()
+
+        fun companionReport(key: Pair<String, Int>): List<String> =
+            companionReports[key]?.toList() ?: emptyList()
+
         /** V64: when the main provider comes back EMPTY, hold the loading
          *  screen open this long while the companion providers answer. */
         private const val COMPANION_WAIT_WHEN_EMPTY_MS = 12_000L
@@ -196,6 +203,7 @@ class RepoLinkGenerator(
                 if (entry.companionStarted) return inflightCompanionRequests[key]
                 entry.companionStarted = true
             }
+            companionReports[key] = CopyOnWriteArrayList()
             val candidate = requestScope.async(start = CoroutineStart.LAZY) {
                 try {
                     Log.d(TAG, "Starting companion providers for $key")
@@ -203,6 +211,10 @@ class RepoLinkGenerator(
                         mainApiName = episode.apiName,
                         page = page,
                         episode = episode,
+                        onReport = { line ->
+                            companionReports.getOrPut(key) { CopyOnWriteArrayList() }.add(line)
+                            Log.d(TAG, line)
+                        },
                     ) { link ->
                         val target = synchronized(cache) { cache[key] } ?: return@load
                         synchronized(target) {

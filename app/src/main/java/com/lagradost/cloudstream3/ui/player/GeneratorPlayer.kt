@@ -1083,12 +1083,17 @@ class GeneratorPlayer : FullScreenPlayer() {
                 }
             val tracks = player.getVideoTracks()
             val links = filterKdesaSourceLinks(viewModel.state.sortLinks(currentQualityProfile))
+            // V64.1: show what the other-provider merge found for THIS
+            // episode in the sheet — a silent empty merge was invisible.
+            val episodeKey = (viewModel.state.generatorState?.meta as? ResultEpisode)
+                ?.let { it.apiName to it.id }
             lateinit var sheet: KinoTrackSheetDialog
             sheet = KinoTrackSheetDialog(
                 context = ctx,
                 mode = KinoTrackSheetDialog.Mode.AUDIO_SUBTITLES,
                 audioTracks = tracks.allAudioTracks,
                 sources = links,
+                companionReport = episodeKey?.let { RepoLinkGenerator.companionReport(it) } ?: emptyList(),
                 selectedSource = currentSelectedLink,
                 subtitles = availableSubtitles,
                 selectedAudio = tracks.currentAudioTrack,

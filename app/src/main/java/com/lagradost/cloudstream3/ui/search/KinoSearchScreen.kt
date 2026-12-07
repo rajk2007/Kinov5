@@ -206,6 +206,9 @@ fun ProviderResultCard(result: KinoSearchResult, onClick: () -> Unit) {
                 val typeText = when (result.type) { TvType.Movie -> "Movie"; TvType.TvSeries -> "TV"; TvType.Anime -> "Anime"; TvType.AsianDrama -> "Drama"; else -> result.type?.name ?: "Video" }
                 Badge(typeText, Color(0xFF33363D))
                 result.quality?.let { Badge(it, SearchAccent) }
+                // V64.1: with one row per title across providers, show
+                // WHICH provider this row opens from.
+                Badge(result.apiName, Color(0xFF2A2C31))
             }
         }
     }
