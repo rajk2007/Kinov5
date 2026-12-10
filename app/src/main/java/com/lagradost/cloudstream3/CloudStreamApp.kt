@@ -71,7 +71,6 @@ class ExceptionHandler(
 class CloudStreamApp : Application(), SingletonImageLoader.Factory {
 
     override fun onCreate() {
-        Thread.setDefaultUncaughtExceptionHandler(KinoCrashHandler(this))
         super.onCreate()
         context = applicationContext // Strong, long-lived reference
         DirectDownloadManager.initialize(this)
@@ -79,11 +78,24 @@ class CloudStreamApp : Application(), SingletonImageLoader.Factory {
         // loading an image or GIF in a splash screen activity.
         // buildImageLoader(applicationContext)
 
+        // V67: the crash you cannot see. The old code installed
+        // KinoCrashHandler first and ExceptionHandler SECOND — the second
+        // install OVERWROTE the first, so kino_crash.txt was never written
+        // and every crash silently relaunch-ed the app from the splash with
+        // no trace anywhere. Now the order is reversed: ExceptionHandler is
+        // created and stored (it keeps writing last_error and holding the
+        // relaunch), and KinoCrashHandler wraps it — records the crash to
+        // kino_crash.txt and the KinoMerge log, then chains to the stored
+        // handler so the splash relaunch behavior is preserved.
         ExceptionHandler(filesDir.resolve("last_error")) {
             val intent = context!!.packageManager.getLaunchIntentForPackage(context!!.packageName)
             startActivity(Intent.makeRestartActivityTask(intent!!.component))
         }.also {
             exceptionHandler = it
+            Thread.setDefaultUncaughtExceptionHandler(it)
+        }
+
+        KinoCrashHandler(this, chained = exceptionHandler).also {
             Thread.setDefaultUncaughtExceptionHandler(it)
         }
 

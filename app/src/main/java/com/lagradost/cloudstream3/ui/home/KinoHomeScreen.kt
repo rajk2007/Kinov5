@@ -136,6 +136,13 @@ private fun HomeHeader(onSearchClick: () -> Unit) {
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text("KINO", color = KinoRed, fontSize = 30.sp, fontWeight = FontWeight.Black)
+        // V67: the build's identity, on a plate — the first thing to check
+        // on every install: which build is actually on the phone.
+        Text(
+            com.lagradost.cloudstream3.ui.buildinfo.BuildStamp.short(),
+            color = Color.White.copy(alpha = 0.55f),
+            fontSize = 10.sp
+        )
         IconButton(onClick = onSearchClick) { Icon(Icons.Filled.Search, "Search", tint = Color.White) }
     }
 }

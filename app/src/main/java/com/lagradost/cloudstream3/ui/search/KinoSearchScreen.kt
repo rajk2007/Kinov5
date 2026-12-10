@@ -198,7 +198,41 @@ fun ProviderResultCard(result: KinoSearchResult, onClick: () -> Unit) {
     val isPressed by interactionSource.collectIsPressedAsState()
     val scale by animateFloatAsState(if (isPressed) 0.97f else 1f, label = "result_scale")
     Row(Modifier.fillMaxWidth().padding(vertical = 8.dp).scale(scale).clickable(interactionSource = interactionSource, indication = null, onClick = { view.performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP); onClick() }), verticalAlignment = Alignment.CenterVertically) {
-        AsyncImage(model = ImageRequest.Builder(LocalContext.current).data(result.posterUrl ?: "").crossfade(150).build(), contentDescription = result.name, contentScale = ContentScale.Crop, modifier = Modifier.size(80.dp, 120.dp).clip(RoundedCornerShape(10.dp)).background(SearchSurface))
+        // V67: the poster that never retried. Provider hotlinks are slow or
+        // dead; a failed load left the row blank FOREVER — until the screen
+        // was re-entered, which re-composed the rows and let the second
+        // attempt win. Now the row retries failed loads itself: a failed
+        // state bumps an attempt counter, the counter changes the URL (a
+        // fragment makes Coil treat it as a new request and run it again),
+        // and after two failures the row shows a first-letter placeholder.
+        var posterAttempt by remember(result.name, result.url) { mutableStateOf(0) }
+        val posterUrl = result.posterUrl
+        if (posterUrl.isNullOrBlank() || posterAttempt >= 2) {
+            // No poster at all, or two failed loads: a neutral placeholder
+            // with the title's first letter — never a broken-image look.
+            Box(modifier = Modifier.size(80.dp, 120.dp).clip(RoundedCornerShape(10.dp)).background(SearchSurface), contentAlignment = Alignment.Center) {
+                Text(result.name.take(1).uppercase(), color = Color.White.copy(alpha = 0.6f), fontSize = 28.sp, fontWeight = FontWeight.Bold)
+            }
+        } else {
+            val posterContext = LocalContext.current
+            AsyncImage(
+                model = ImageRequest.Builder(posterContext)
+                    .data(if (posterAttempt == 0) posterUrl else "$posterUrl#r$posterAttempt")
+                    .crossfade(150)
+                    .build(),
+                onState = { state ->
+                    // coil3.compose.AsyncImagePainter.State.Error marks a failed
+                    // load — bump the attempt, which changes the request URL
+                    // and makes Coil run it again.
+                    if (state is coil3.compose.AsyncImagePainter.State.Error && posterAttempt < 2) {
+                        posterAttempt++
+                    }
+                },
+                contentDescription = result.name,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.size(80.dp, 120.dp).clip(RoundedCornerShape(10.dp)).background(SearchSurface)
+            )
+        }
         Spacer(Modifier.width(16.dp))
         Column(Modifier.weight(1f)) {
             Text(result.name, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)

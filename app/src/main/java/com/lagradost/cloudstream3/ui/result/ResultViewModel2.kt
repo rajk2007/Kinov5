@@ -2556,18 +2556,31 @@ class ResultViewModel2 : ViewModel() {
                     try {
                         val links = arrayListOf<Pair<ExtractorLink, String>>()
                         val subs = arrayListOf<SubtitleFile>()
-                        val extractorRan = loadExtractor(
-                            trailerData.extractorUrl,
-                            trailerData.referer,
-                            { subs.add(it) },
-                            {
-                                links.add(
-                                    Pair(
-                                        it,
-                                        trailerData.extractorUrl
+                        // V67: known YouTube URLs skip the extractor entirely.
+                        // The bundled NewPipe extractor is broken and burns its
+                        // full timeout before the raw fallback fires — that
+                        // timeout WAS the "trailer takes too much time". The
+                        // WebView player (showTrailerEmbed) handles YouTube
+                        // directly; the raw link is all we need.
+                        val isYouTube =
+                            trailerData.extractorUrl.contains("youtube.com", true) ||
+                                trailerData.extractorUrl.contains("youtu.be", true)
+                        val extractorRan = if (isYouTube) {
+                            false
+                        } else {
+                            loadExtractor(
+                                trailerData.extractorUrl,
+                                trailerData.referer,
+                                { subs.add(it) },
+                                {
+                                    links.add(
+                                        Pair(
+                                            it,
+                                            trailerData.extractorUrl
+                                        )
                                     )
-                                )
-                            })
+                                })
+                        }
                         // V42: loadExtractor returns true even when the extractor
                         // threw internally (the bundled NewPipe YouTube extractor
                         // is broken for current YouTube), so the old raw-only
@@ -2620,7 +2633,12 @@ class ResultViewModel2 : ViewModel() {
             viewModelScope.launchSafe {
                 try {
                     val genres = loadResponse.tags.orEmpty().take(3)
-                    if (genres.isEmpty()) return@launchSafe
+                    // V67: no tags ≠ no panel. The old early-return killed "More
+                    // Like This" for every title whose provider sent no genre
+                    // tags — including the MOVIES Raj reported. With empty genres
+                    // the genre-page loop below runs zero iterations and the
+                    // search-based branch (query the provider for the title,
+                    // take the OTHER results) produces the panel.
 
                     // V37: homepage lists are named "Action Movies", "Sci-Fi Movies"...
                     // while title tags are TMDB genre names ("Action", "Science
@@ -2715,10 +2733,14 @@ class ResultViewModel2 : ViewModel() {
 
                     // only publish if the provider itself still has nothing (and the
                     // user has not navigated to another title meanwhile)
-                    if (finalList.isNotEmpty() &&
+                    // V67: was `isNotEmpty()` — a genre page that returned only
+                    // 4-5 rows (or a partially failed page) dropped the whole
+                    // panel. Any list of 3+ is worth showing.
+                    if (finalList.size >= 3 &&
                         _recommendations.value.isNullOrEmpty() &&
                         currentResponse?.url == loadResponse.url
                     ) {
+                        Log.i("KinoMerge", "More Like This built async: ${finalList.size} rows")
                         _recommendations.postValue(finalList)
                     }
                 } catch (t: Throwable) {

@@ -1,6 +1,7 @@
 package com.lagradost.cloudstream3.ui.home
 
 import android.os.Bundle
+import android.util.Log
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
@@ -245,6 +246,14 @@ class KinoHomeFragment : Fragment() {
                     MainActivity.nextSearchQuery = movie.displayTitle()
                     activity?.findViewById<BottomNavigationView>(R.id.nav_view)?.selectedItemId = R.id.navigation_search
                 }
+            } catch (insideError: Exception) {
+                // V67: the guard lives INSIDE the coroutine. A throw from
+                // KinoTapResolver.resolve no longer kills the process (the
+                // old code had no catch here at all — a crash meant the
+                // silent splash relaunch); it falls back to search instead.
+                Log.e("KinoMerge", "Poster tap failed for ${movie.displayTitle()}: ${insideError.message}", insideError)
+                MainActivity.nextSearchQuery = movie.displayTitle()
+                activity?.findViewById<BottomNavigationView>(R.id.nav_view)?.selectedItemId = R.id.navigation_search
             } finally {
                 resolvingTitle.value = null
             }
