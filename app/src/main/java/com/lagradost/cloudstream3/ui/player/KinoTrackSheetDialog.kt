@@ -37,8 +37,18 @@ class KinoTrackSheetDialog(
     private val selectedSubtitle: SubtitleData? = null,
     private val subtitlesEnabled: Boolean = true,
     private val sources: List<VideoLink> = emptyList(),
+    /** V68: grouped, labeled rows from SmartMergeManager; empty when the
+     *  merge is OFF — the sheet then renders the plain V67 list. */
+    private val sourceRows: List<com.lagradost.cloudstream3.ui.player.merge.MergedSourceRow> = emptyList(),
+    /** V68: what each other provider returned for this episode. */
+    private val companionReport: List<String> = emptyList(),
     private val selectedSource: VideoLink? = null,
     private val initialSubtitles: Boolean = false,
+    /** V68: quality choices from the source group's siblings (Option B):
+     *  "480p" -> the sibling link. When set, the QUALITY sheet lists these
+     *  instead of the player's formats, and picking one swaps the link. */
+    private val qualityChoices: List<Pair<String, VideoLink>>? = null,
+    private val onQualityChoice: (VideoLink) -> Unit = {},
     private val onAudioSelected: (AudioTrack) -> Unit = {},
     private val onVideoSelected: (VideoTrack) -> Unit = {},
     private val onSubtitleSelected: (SubtitleData) -> Unit = {},
@@ -58,6 +68,12 @@ class KinoTrackSheetDialog(
     private val qualityRows = mutableListOf<Pair<VideoTrack, View>>()
     private val subtitleRows = mutableListOf<Pair<SubtitleData, View>>()
     private var lastUserTapAt = 0L
+    // V68: the live source rows — replaced in place when late probe /
+    // player-track results correct the labels (updateSourceRows).
+    private var liveSourceRows: List<com.lagradost.cloudstream3.ui.player.merge.MergedSourceRow> = sourceRows
+    // V68: kept so updateSourceRows can re-render the audio tab in place.
+    private var audioTabRef: TextView? = null
+    private var subTabRef: TextView? = null
     private val panelWidth = (context.resources.displayMetrics.widthPixels * .42f).roundToInt()
         .coerceAtLeast(dp(300)).coerceAtMost(dp(480))
 
@@ -108,6 +124,8 @@ class KinoTrackSheetDialog(
             val subTab = tab("CC  Subtitles", false)
             binding.sheetTabs.addView(audioTab, weightParams())
             binding.sheetTabs.addView(subTab, weightParams())
+            audioTabRef = audioTab
+            subTabRef = subTab
             audioTab.setOnClickListener { renderAudio(audioTab, subTab) }
             subTab.setOnClickListener { renderSubtitles(audioTab, subTab) }
             if (initialSubtitles) renderSubtitles(audioTab, subTab) else renderAudio(audioTab, subTab)
@@ -168,15 +186,34 @@ class KinoTrackSheetDialog(
         })
         binding.sheetContent.addView(sectionLabel("Video sources"))
         val selectedSourceKey = selectedSource?.let { it.first?.url ?: it.second?.uri?.toString() }
-        sources.sortedBy { sourceTier(it.first?.name ?: it.second?.name) }.forEach { source ->
-            val link = source.first
-            val name = link?.name ?: source.second?.name ?: context.getString(R.string.video_source)
-            val label = sourceLabel(name)
+        // V68: the grouped rows when the merge produced them; otherwise
+        // exactly the V67 list.
+        val displayRows: List<Pair<String, VideoLink>> = if (liveSourceRows.isNotEmpty()) {
+            liveSourceRows.map { it.label to it.link }
+        } else {
+            sources.sortedBy { sourceTier(it.first?.name ?: it.second?.name) }.map { source ->
+                sourceLabel(source.first?.name ?: source.second?.name ?: context.getString(R.string.video_source)) to source
+            }
+        }
+        displayRows.forEach { (label, source) ->
             val sourceKey = source.first?.url ?: source.second?.uri?.toString()
             addRow(label, R.drawable.ic_baseline_audiotrack_24, sourceKey == selectedSourceKey) {
                 it.performHapticFeedback(android.view.HapticFeedbackConstants.CONTEXT_CLICK)
                 onSourceSelected(source)
                 dismiss()
+            }
+        }
+        // V68: what the merge found, right where the user looks — so a
+        // missing provider is visible instead of silent.
+        if (companionReport.isNotEmpty()) {
+            binding.sheetContent.addView(sectionLabel("Also searched (other providers)"))
+            companionReport.forEach { line ->
+                binding.sheetContent.addView(android.widget.TextView(context).apply {
+                    text = line
+                    textSize = 12f
+                    setTextColor(0x99FFFFFF.toInt())
+                    setPadding(dp(16), dp(2), dp(16), dp(2))
+                })
             }
         }
     }
@@ -253,6 +290,20 @@ class KinoTrackSheetDialog(
         binding.subtitleActions.visibility = View.GONE
         binding.sheetContent.removeAllViews()
         qualityRows.clear()
+        // V68 (Option B): a grouped source lists its SIBLING qualities —
+        // "480p", "720p", "1080p" … one row per sibling link. Picking one
+        // swaps the media item (the player keeps position and audio); the
+        // list NEVER shrinks to the picked quality.
+        if (!qualityChoices.isNullOrEmpty()) {
+            qualityChoices.forEach { (label, sibling) ->
+                addRow(label, R.drawable.ic_baseline_audiotrack_24, sibling == selectedSource) {
+                    it.performHapticFeedback(android.view.HapticFeedbackConstants.CONTEXT_CLICK)
+                    lastUserTapAt = SystemClock.uptimeMillis()
+                    onQualityChoice(sibling)
+                }
+            }
+            return
+        }
         videoTracks.forEach { track ->
             val selected = track.id == currentVideo?.id && track.width == currentVideo?.width && track.height == currentVideo?.height
             val row = addRow(videoLabel(track), R.drawable.ic_baseline_audiotrack_24, selected) {
@@ -278,6 +329,24 @@ class KinoTrackSheetDialog(
         if (!isShowing || subtitle == currentSubtitle) return
         currentSubtitle = subtitle
         subtitleRows.forEach { (item, row) -> updateRowSelection(row, item == currentSubtitle) }
+    }
+
+    /**
+     * V68: swap the source rows in the OPEN sheet — the late probe or
+     * player-track results correct the labels without reopening or
+     * rebuilding anything else. Only the audio tab's source list
+     * re-renders, in place.
+     */
+    fun updateSourceRows(rows: List<com.lagradost.cloudstream3.ui.player.merge.MergedSourceRow>) {
+        if (!isShowing || rows.isEmpty()) return
+        try {
+            liveSourceRows = rows
+            val audioTab = audioTabRef ?: return
+            val subTab = subTabRef ?: return
+            renderAudio(audioTab, subTab)
+        } catch (error: Exception) {
+            android.util.Log.e("KinoMerge", "updateSourceRows failed: ${error.message}")
+        }
     }
 
     private fun sectionLabel(text: String) = TextView(context).apply {

@@ -111,6 +111,25 @@ fun ProfileScreen() {
     }
     var autoplay by remember { mutableStateOf(true) }
     var skipIntros by remember { mutableStateOf(true) }
+    // V68: the smart source merge switch (default ON) and the preferred
+    // audio language (default Hindi) — read straight from the "kino"
+    // prefs the player reads, so both see the same values.
+    var smartMerge by remember {
+        mutableStateOf(
+            runCatching {
+                context.getSharedPreferences("kino", 0)
+                    .getBoolean("merge_other_providers", true)
+            }.getOrDefault(true)
+        )
+    }
+    var preferredLanguage by remember {
+        mutableStateOf(
+            runCatching {
+                context.getSharedPreferences("kino", 0)
+                    .getString("preferred_audio_language", "Hindi") ?: "Hindi"
+            }.getOrDefault("Hindi")
+        )
+    }
     var wifiOnly by remember { mutableStateOf(false) }
     var closedCaptions by remember { mutableStateOf(true) }
     var showEdit by remember { mutableStateOf(false) }
@@ -154,6 +173,23 @@ fun ProfileScreen() {
                 ProfileSection("PLAYBACK", Icons.Default.PlayArrow) {
                     ProfileSwitchRow("Autoplay next episode", Icons.Default.PlayArrow, autoplay) { autoplay = it }
                     ProfileSwitchRow("Skip intros automatically", Icons.Default.PlayArrow, skipIntros) { skipIntros = it }
+                    ProfileSwitchRow("Smart source merge", Icons.Default.PlayArrow, smartMerge) { enabled ->
+                        smartMerge = enabled
+                        context.getSharedPreferences("kino", 0).edit()
+                            .putBoolean("merge_other_providers", enabled).apply()
+                    }
+                    ProfileRow(
+                        "Preferred audio language",
+                        preferredLanguage,
+                        Icons.Default.PlayArrow
+                    ) {
+                        preferredLanguage = when (preferredLanguage) {
+                            "Hindi" -> "English"; "English" -> "Tamil"; "Tamil" -> "Telugu"
+                            "Telugu" -> "Any"; else -> "Hindi"
+                        }
+                        context.getSharedPreferences("kino", 0).edit()
+                            .putString("preferred_audio_language", preferredLanguage).apply()
+                    }
                 }
             }
             item {

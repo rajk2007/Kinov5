@@ -175,6 +175,8 @@ class GeneratorPlayer : FullScreenPlayer() {
     private lateinit var sync: SyncViewModel
 
     private var currentSelectedLink: Pair<ExtractorLink?, ExtractorUri?>? = null
+    /** V68: the source-group key of the link being played (see SourceGroups). */
+    private var currentSelectedGroupKey: String? = null
     private var currentSelectedSubtitles: SubtitleData? = null
     private val currentMeta: Any? get() = viewModel.state.generatorState?.meta
 
@@ -191,20 +193,24 @@ class GeneratorPlayer : FullScreenPlayer() {
                     link.type != com.lagradost.cloudstream3.utils.ExtractorLinkType.MAGNET
                 )
         }
+        // V68: drop ONLY the rejected KDesa mirrors and torrents.
+        // Everything else stays playable — including the arbitrary names
+        // other providers emit ("Sweetfox. Vidout.1080p",
+        // "Vidly.multi-dub.1080p"), which are the companion links the
+        // merge adds. This method also feeds startPlayer()/nextMirror(),
+        // so it must NEVER return an empty list for playable content:
+        // when a title has no kept source, keep every non-torrent link.
         val allowed = nonTorrent.filter { (link, _) ->
-            link == null || com.lagradost.cloudstream3.ui.result.isKinoAllowedSource(link.name)
+            link == null || com.lagradost.cloudstream3.ui.result.isKinoPlaybackSource(link.name)
         }
-        // V59: playback STARTS on the Vexon stream when there is one. The
-        // shortlist used to come back in quality-profile order, so the
-        // player began on some other source and the user had to open the
-        // track sheet and switch to "Vexon" by hand before its language
-        // tracks appeared. This order feeds startPlayer() (the initial
-        // load picks the first row), nextMirror() (the fallback chain
-        // Vexon -> Orion -> BigBang) and the track sheet's source list —
-        // one order everywhere.
+        // V68: one order everywhere (startPlayer's first pick,
+        // nextMirror's fallback chain, the track sheet's source list):
+        // multi-audio masters first (Vexon, "multi-dub" rows), then rows
+        // that NAME the preferred language, then original-audio mirrors
+        // (BigBang), then other languages, then unknowns.
         val pool = if (allowed.isNotEmpty()) allowed else nonTorrent
         return pool.sortedBy { (link, uri) ->
-            com.lagradost.cloudstream3.ui.result.kdesaSourceTier(link?.name ?: uri?.name)
+            com.lagradost.cloudstream3.ui.result.kinoLinkLanguageTier(link?.name ?: uri?.name)
         }
     }
     private val nextMeta: Any? get() = viewModel.state.generatorState?.nextMeta
@@ -274,10 +280,39 @@ class GeneratorPlayer : FullScreenPlayer() {
         playerBinding?.playerTracksBtt?.text = quality
         playerBinding?.playerTracksBtt?.isVisible = true
         (selectTrackDialog as? KinoTrackSheetDialog)?.refreshSelection(currentVideoTrack)
+        // V68: the REAL tracks the player sees feed the session cache —
+        // this is what kills "Unknown language" on rows whose probe came
+        // back empty (keyed by URL and by the link's source group).
+        try {
+            val url = currentSelectedLink?.first?.url
+            val groupKey = currentSelectedGroupKey
+            (player as? com.lagradost.cloudstream3.ui.player.CS3IPlayer)?.let { realPlayer ->
+                com.lagradost.cloudstream3.ui.player.merge.TrackSessionCache
+                    .recordFromPlayer(realPlayer, url, groupKey)
+            }
+        } catch (cacheError: Exception) {
+            Log.e("KinoMerge", "track cache record failed: ${cacheError.message}")
+        }
         // Only set the preferred language if it is available.
         // Otherwise, it may give some users audio track init failed!
         if (tracks.allAudioTracks.any { it.language == preferredAudioTrackLanguage }) {
             player.setPreferredAudioTrack(preferredAudioTrackLanguage)
+        } else if (preferredAudioTrackLanguage == null) {
+            // V68: the user has not chosen a track yet — start multi-audio
+            // streams on the preferred language (default Hindi) when its
+            // track is present.
+            val preferredName = com.lagradost.cloudstream3.ui.result.kinoPreferredAudioLanguage()
+            if (preferredName != "Any") {
+                val preferredLower = preferredName.lowercase()
+                val iso = com.lagradost.cloudstream3.ui.result.kinoPreferredAudioIso(preferredName)
+                val match = tracks.allAudioTracks.firstOrNull { track ->
+                    listOfNotNull(track.language?.lowercase(), track.label?.lowercase()).any { value ->
+                        value == preferredLower ||
+                            (iso != null && (value == iso || value.startsWith("$iso-") || value.startsWith("${iso}_")))
+                    }
+                }
+                match?.let { player.setPreferredAudioTrack(it.language, it.id, it.formatIndex) }
+            }
         }
         updatePlayerInfo()
     }
@@ -563,6 +598,22 @@ class GeneratorPlayer : FullScreenPlayer() {
 
         uiReset()
         currentSelectedLink = link
+        // V68: remember which source group this link belongs to — the
+        // track cache records the player's real tracks under it, and the
+        // quality sheet offers the group's siblings. Key shape matches
+        // SourceGroups.group(): "|<stripped source>".
+        currentSelectedGroupKey = try {
+            val namedSource = link.first?.source.orEmpty().ifBlank {
+                link.first?.name.orEmpty().substringBefore(' ').substringBefore('[').trim()
+            }
+            com.lagradost.cloudstream3.ui.player.merge.SourceGroups
+                .stripQuality(namedSource)
+                .takeIf { it.isNotBlank() }
+                ?.let { "|$it" }
+        } catch (keyError: Exception) {
+            Log.e("KinoMerge", "group key failed: ${keyError.message}")
+            null
+        }
         //  setEpisodes(viewModel.getAllMeta() ?: emptyList())
         setPlayerDimen(null)
         setTitle()
@@ -1048,8 +1099,15 @@ class GeneratorPlayer : FullScreenPlayer() {
         }
 
 
+    /** V68: the audio/source sheet opens idempotently — an already-open
+     *  or already-opening sheet swallows extra taps while the video is
+     *  still loading, and the heavy labels run off the main thread. */
+    private var trackSheetOpening = false
+
     private fun showTrackSheet(initialSubtitles: Boolean) {
         val ctx = context ?: return
+        if (trackSheetOpening || selectSourceDialog?.isShowing == true) return
+        trackSheetOpening = true
         try {
             currentSelectedSubtitles = player.getCurrentPreferredSubtitle()
             var subtitleSelection = currentSelectedSubtitles
@@ -1064,12 +1122,29 @@ class GeneratorPlayer : FullScreenPlayer() {
                 }
             val tracks = player.getVideoTracks()
             val links = filterKdesaSourceLinks(viewModel.state.sortLinks(currentQualityProfile))
+            // V68: smart merge — labeled, grouped rows; empty when the
+            // merge is OFF and the sheet keeps its V67 rendering.
+            val mergeRows = try {
+                if (com.lagradost.cloudstream3.ui.player.merge.KinoMergeSettings.isEnabled()) {
+                    com.lagradost.cloudstream3.ui.player.merge.SmartMergeManager.sourceRows(links)
+                } else emptyList()
+            } catch (mergeError: Exception) {
+                Log.e("KinoMerge", "sourceRows failed: ${mergeError.message}")
+                emptyList()
+            }
+            // V68: what each other provider returned for THIS episode —
+            // a silent empty merge was invisible.
+            val episodeKey = (viewModel.state.generatorState?.meta as? ResultEpisode)
+                ?.let { it.apiName to it.id }
+            val report = episodeKey?.let { RepoLinkGenerator.companionReport(it) } ?: emptyList()
             lateinit var sheet: KinoTrackSheetDialog
             sheet = KinoTrackSheetDialog(
                 context = ctx,
                 mode = KinoTrackSheetDialog.Mode.AUDIO_SUBTITLES,
                 audioTracks = tracks.allAudioTracks,
                 sources = links,
+                sourceRows = mergeRows,
+                companionReport = report,
                 selectedSource = currentSelectedLink,
                 subtitles = availableSubtitles,
                 selectedAudio = tracks.currentAudioTrack,
@@ -1116,13 +1191,37 @@ class GeneratorPlayer : FullScreenPlayer() {
                 },
             )
             selectSourceDialog = sheet
-            sheet.setOnDismissListener { selectSourceDialog = null }
+            sheet.setOnDismissListener { selectSourceDialog = null; trackSheetOpening = false }
             sheet.show()
+            // V68: the sheet opened fast with what is known; the labels'
+            // final pass (probes may have landed by now) runs OFF the main
+            // thread and only refreshes the OPEN sheet — no rebuild, no
+            // stack of jobs per tap.
+            ioSafe {
+                try {
+                    kotlinx.coroutines.delay(400L)
+                    if (selectSourceDialog?.isShowing == true) {
+                        val refreshedRows =
+                            com.lagradost.cloudstream3.ui.player.merge.SmartMergeManager
+                                .sourceRows(links)
+                        runOnMainThread {
+                            if (selectSourceDialog?.isShowing == true && refreshedRows.isNotEmpty()) {
+                                (selectSourceDialog as? KinoTrackSheetDialog)
+                                    ?.updateSourceRows(refreshedRows)
+                            }
+                        }
+                    }
+                } catch (refreshError: Exception) {
+                    Log.e("KinoMerge", "sheet refresh failed: ${refreshError.message}")
+                } finally {
+                    trackSheetOpening = false
+                }
+            }
         } catch (e: Exception) {
+            trackSheetOpening = false
             logError(e)
         }
     }
-
     override fun showMirrorsDialogue() {
         showTrackSheet(initialSubtitles = false)
     }
@@ -1136,12 +1235,30 @@ class GeneratorPlayer : FullScreenPlayer() {
         try {
             val tracks = player.getVideoTracks()
             val videoTracks = tracks.allVideoTracks.sortedBy { it.height?.let { height -> -height } ?: 0 }
+            // V68 (Option B): for a grouped source the quality sheet shows
+            // the group's SIBLING qualities — picking one swaps the media
+            // item to that sibling link, seeks to the same position and
+            // re-selects the same audio language. The menu is never shrunk
+            // to the picked quality: every sibling stays listed.
+            val mergeOn =
+                com.lagradost.cloudstream3.ui.player.merge.KinoMergeSettings.isEnabled()
+            val groupChoices = if (mergeOn) {
+                val members = currentGroupMembers()
+                if (members.size > 1) {
+                    com.lagradost.cloudstream3.ui.player.merge.QualitySwap
+                        .qualityChoicesMemberList(members)
+                } else null
+            } else null
             lateinit var sheet: KinoTrackSheetDialog
             sheet = KinoTrackSheetDialog(
                 context = ctx,
                 mode = KinoTrackSheetDialog.Mode.QUALITY,
                 videoTracks = videoTracks,
                 selectedVideo = tracks.currentVideoTrack,
+                qualityChoices = groupChoices,
+                onQualityChoice = { choice ->
+                    swapToSibling(choice)
+                },
                 onVideoSelected = { track ->
                     val width = track.width ?: NO_VALUE
                     val height = track.height ?: NO_VALUE
@@ -1158,6 +1275,56 @@ class GeneratorPlayer : FullScreenPlayer() {
         }
     }
 
+    /**
+     * V68: the members of the group the current link belongs to (same
+     * quality-stripped source), empty when merge is OFF or the current
+     * link stands alone. Used by the quality sheet's sibling list.
+     */
+    private fun currentGroupMembers(): List<VideoLink> {
+        if (!com.lagradost.cloudstream3.ui.player.merge.KinoMergeSettings.isEnabled()) {
+            return emptyList()
+        }
+        return try {
+            val links = filterKdesaSourceLinks(viewModel.state.sortLinks(currentQualityProfile))
+            val groups = com.lagradost.cloudstream3.ui.player.merge.SourceGroups.group(links)
+            groups.firstOrNull { group -> group.members.any { it == currentSelectedLink } }
+                ?.members.orEmpty()
+        } catch (error: Exception) {
+            Log.e("KinoMerge", "currentGroupMembers failed: ${error.message}")
+            emptyList()
+        }
+    }
+
+    /**
+     * V68 (Option B): swap to a sibling quality of the same source group.
+     * Keeps the playback POSITION and the chosen AUDIO language, and the
+     * quality menu never shrinks — the group's siblings stay listed.
+     */
+    private fun swapToSibling(choice: VideoLink) {
+        try {
+            val position = player.getPosition() ?: 0L
+            val keepLanguage = player.getVideoTracks().currentAudioTrack?.language
+            Log.i(
+                "KinoMerge",
+                "Quality swap: ${choice.first?.name} (position=$position, language=$keepLanguage)"
+            )
+            loadLink(choice, true)
+            // Keep the same audio language WITHOUT overwriting the user's
+            // saved preferredAudioTrackLanguage — the in-player selection only.
+            if (keepLanguage != null) {
+                player.setPreferredAudioTrack(keepLanguage, null, null)
+            }
+            runOnMainThread {
+                try {
+                    if (position > 0) player.seekTo(position)
+                } catch (seekError: Exception) {
+                    Log.e("KinoMerge", "swap seek failed: ${seekError.message}")
+                }
+            }
+        } catch (error: Exception) {
+            Log.e("KinoMerge", "swapToSibling failed: ${error.message}")
+        }
+    }
     override fun playerError(exception: Throwable) {
         val currentUrl =
             currentSelectedLink?.let { it.first?.url ?: it.second?.uri?.toString() } ?: "unknown"
