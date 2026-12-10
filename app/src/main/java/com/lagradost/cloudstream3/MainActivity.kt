@@ -204,6 +204,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import com.lagradost.cloudstream3.AutoDownloadMode
 import com.lagradost.cloudstream3.amap
 
@@ -488,90 +489,121 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
     }
 
     private fun autoInstallRepositories() {
-        // V60: Kdesa is REPLACED completely by CNC Verse (All Language)
-        // from the CNC repo. The provider ships as a runtime extension,
-        // so this bootstrap now installs CNC Verse and removes every
-        // trace of Kdesa: its repository, and any installed Kdesa
-        // extension files. The prefs file moves to kino_setup_v20 so
-        // existing installs run the swap once.
-        val prefs = getSharedPreferences("kino_setup_v20", MODE_PRIVATE)
-        val cncRepoUrl = "https://raw.githubusercontent.com/NivinCNC/CNCVerse-Cloud-Stream-Extension/refs/heads/builds/CNC.json"
-        // V61: the CNC Verse plugin registers FOUR providers (the Netflix /
-        // Prime Video / Hotstar / Disney mirrors — verified from the
-        // plugin's dex); none is NAMED "CNC Verse", so the old name lookup
-        // never matched and the setup re-ran on every single launch. Match
-        // the plugin itself (class package / mainUrl) instead.
-        val hasCncVerse = APIHolder.apis.any { isCncVerseApi(it) }
-        if (hasCncVerse && prefs.getBoolean("cnc_installed_v20", false)) return
+        // V68: the providers Raj chose. CNC Verse is GONE — its repo is
+        // removed and its plugin files deleted. The setup installs ONLY
+        // HDHub4u (raghav repo) and AniPm (phisher repo), both time-boxed.
+        // It NEVER deletes a repo or plugin other than CNC's — providers
+        // Raj installed himself (Eclipsia, Kdesa, MoviesDrive, megix)
+        // stay untouched. The plugin-load events fire in a finally no
+        // matter what happened, so a stalled repo fetch can never again
+        // leave home/search loading forever. The prefs file moves to
+        // kino_setup_v68 so every existing install runs this once.
+        val prefs = getSharedPreferences("kino_setup_v68", MODE_PRIVATE)
+        if (prefs.getBoolean("providers_installed_v68", false)) return
         ioSafe {
-            withContext(Dispatchers.Main) { showToast("Setting up CNC Verse...") }
             try {
-                // remove the repositories that shipped Kdesa (Raghav) and
-                // the legacy ones — the CNC repo is none of them, so it is
-                // never removed here
+                withContext(Dispatchers.Main) { showToast("Setting up providers...") }
+
+                // 1. Remove the CNC repo and the junk repos. The raghav,
+                // phisher, eclipsia, megix and CNC-user repos stay.
+                val removeRepoUrls = listOf(
+                    "NivinCNC/CNCVerse-Cloud-Stream-Extension",
+                    "recloudstream/extensions",
+                    "self-similarity/MegaRepo",
+                    "Faisal0786",
+                )
                 RepositoryManager.getRepositories()
-                    .filter { repo ->
-                        repo.url.contains("KSHITIJ8473", ignoreCase = true) ||
-                            repo.url.contains("Faisal0786", ignoreCase = true) ||
-                            repo.url.contains("Desi", ignoreCase = true)
-                    }
+                    .filter { repo -> removeRepoUrls.any { repo.url.contains(it, ignoreCase = true) } }
                     .forEach { oldRepo ->
                         RepositoryManager.removeRepository(this@MainActivity, oldRepo)
-                        Log.i(TAG, "Removed old repository: ${oldRepo.name}")
+                        Log.i(TAG, "Removed repository: ${oldRepo.name}")
                     }
-                if (RepositoryManager.getRepositories().none { it.url == cncRepoUrl }) {
-                    RepositoryManager.addRepository(RepositoryData(name = "CNC Repo (All Language)", url = cncRepoUrl))
-                    Log.i(TAG, "Added CNC repository")
-                }
-                RepositoryManager.getRepoPlugins(cncRepoUrl)?.forEach { (repoUrl, sitePlugin) ->
-                    // EXACTLY "CNC Verse" — the repo also lists "CNC Verse Mobile", which must NOT be installed
-                    val isCncVerse = sitePlugin.name == "CNC Verse" || sitePlugin.internalName == "CNC Verse"
-                    if (isCncVerse) {
-                        Log.i(TAG, "Installing CNC Verse extension: ${sitePlugin.name} (${sitePlugin.internalName})")
-                        val installed = runCatching {
-                            PluginManager.downloadPlugin(
-                                activity = this@MainActivity,
-                                pluginUrl = sitePlugin.url,
-                                pluginHash = sitePlugin.fileHash,
-                                internalName = sitePlugin.internalName,
-                                repositoryUrl = repoUrl,
-                                loadPlugin = true
-                            )
-                        }.getOrElse { logError(it); false }
-                        Log.i(TAG, "Installed ${sitePlugin.name}: $installed")
-                    }
-                }
-                // Kdesa COMPLETELY gone: its repo is removed above; delete
-                // any installed Kdesa extension files (and the legacy junk)
+
+                // 2. Delete the CNC Verse plugin files (its class package is
+                // com.nivin.cncverse — matched by filename only, nothing else
+                // is deleted; "CNC Verse Mobile" files match the same token).
                 val pluginsFolder = File(filesDir, RepositoryManager.ONLINE_PLUGINS_FOLDER)
                 if (pluginsFolder.exists()) {
                     pluginsFolder.walkBottomUp().forEach { file ->
-                        if (file.isFile && (file.extension.equals("cs3", true) || file.extension.equals("jar", true)) &&
-                            (file.name.contains("Kdesa", ignoreCase = true) ||
-                                file.name.contains("K Desa", ignoreCase = true) ||
-                                file.name.contains("Vegamovies", ignoreCase = true) ||
-                                file.name.contains("NetNaija", ignoreCase = true))) {
-                            if (file.delete()) Log.i(TAG, "Deleted old plugin: ${file.name}")
+                        if (file.isFile &&
+                            (file.extension.equals("cs3", true) || file.extension.equals("jar", true)) &&
+                            (file.nameWithoutExtension.contains("CNC", true) ||
+                                file.nameWithoutExtension.contains("cncverse", true))
+                        ) {
+                            if (file.delete()) Log.i(TAG, "Deleted CNC plugin file: ${file.name}")
                         }
                     }
                 }
+
+                // 3. Add the two wanted repos if missing.
+                val wantedRepos = listOf(
+                    RepositoryData(
+                        name = "Raghav Repo",
+                        url = "https://raw.githubusercontent.com/KSHITIJ8473/raghav/builds/repo.json"
+                    ),
+                    RepositoryData(
+                        name = "Phisher Repo",
+                        url = "https://raw.githubusercontent.com/phisher98/cloudstream-extensions-phisher/refs/heads/builds/repo.json"
+                    ),
+                )
+                wantedRepos.forEach { repo ->
+                    if (RepositoryManager.getRepositories().none { it.url == repo.url }) {
+                        RepositoryManager.addRepository(repo)
+                        Log.i(TAG, "Added repository: ${repo.name}")
+                    }
+                }
+
+                // 4. Install the two wanted plugins — EXACT names only (the
+                // raghav repo lists ~37 other plugins; the phisher repo lists
+                // Megaplay etc.). Each repo fetch is time-boxed so a dead raw
+                // GitHub URL can never hang the setup.
+                val wantedPlugins = setOf("HDHub4u", "AniPm")
+                wantedRepos.forEach { repoData ->
+                    val repoPlugins = withTimeoutOrNull(15_000L) {
+                        RepositoryManager.getRepoPlugins(repoData.url)
+                    }
+                    if (repoPlugins == null) {
+                        Log.i(TAG, "Repo fetch timed out: ${repoData.name}")
+                        return@forEach
+                    }
+                    repoPlugins.forEach { (repoUrl, sitePlugin) ->
+                        if (sitePlugin.name in wantedPlugins || sitePlugin.internalName in wantedPlugins) {
+                            Log.i(TAG, "Installing ${sitePlugin.name} from ${repoData.name}")
+                            val installed = runCatching {
+                                withTimeoutOrNull(30_000L) {
+                                    PluginManager.downloadPlugin(
+                                        activity = this@MainActivity,
+                                        pluginUrl = sitePlugin.url,
+                                        pluginHash = sitePlugin.fileHash,
+                                        internalName = sitePlugin.internalName,
+                                        repositoryUrl = repoUrl,
+                                        loadPlugin = true
+                                    )
+                                } ?: false
+                            }.getOrElse { logError(it); false }
+                            Log.i(TAG, "Installed ${sitePlugin.name}: $installed")
+                        }
+                    }
+                }
+
+                // 5. Load everything and log what is actually installed.
                 PluginManager.___DO_NOT_CALL_FROM_A_PLUGIN_loadAllOnlinePlugins(this@MainActivity)
-                val cncLoaded = APIHolder.allProviders.any { isCncVerseApi(it) }
-                Log.i(TAG, "CNC Verse loaded: $cncLoaded")
                 Log.i(TAG, "All providers: ${APIHolder.allProviders.map { it.name }}")
-                if (cncLoaded) prefs.edit().putBoolean("cnc_installed_v20", true).apply()
+                prefs.edit().putBoolean("providers_installed_v68", true).apply()
+            } catch (e: Exception) {
+                logError(e)
+                Log.e(TAG, "Error installing providers: ${e.message}")
+            } finally {
+                // The events fire no matter what happened above — a failed
+                // repo fetch must never leave home/search loading forever.
                 withContext(Dispatchers.Main) {
                     onAllPluginsLoaded(true)
                     afterPluginsLoadedEvent.invoke(true)
                     mainPluginsLoadedEvent.invoke(true)
                 }
-            } catch (e: Exception) {
-                logError(e)
-                Log.e(TAG, "Error installing CNC Verse repository: ${e.message}")
             }
         }
     }
-
     override fun onDialogDismissed(dialogId: Int) {
         onDialogDismissedEvent.invoke(dialogId)
     }

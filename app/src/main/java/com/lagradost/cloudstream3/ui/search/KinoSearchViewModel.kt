@@ -143,19 +143,20 @@ class KinoSearchViewModel : ViewModel() {
     private suspend fun searchProviders(searchQuery: String) {
         _isLoading.value = true
         _results.value = emptyList()
-        // V61: the CNC Verse plugin registers FOUR providers — search
-        // them ALL, in parallel (each call already has its own timeout).
-        // The old code waited up to 30s for ONE provider named "CNC
-        // Verse" (which does not exist), then handed the search an EMPTY
-        // provider list — so the spinner spun forever and no result ever
-        // appeared.
-        var cncProviders = APIHolder.apis.filter { isCncVerseApi(it) }
-        repeat(60) {
-            if (cncProviders.isNotEmpty()) return@repeat
-            kotlinx.coroutines.delay(500)
-            cncProviders = APIHolder.apis.filter { isCncVerseApi(it) }
+        // V68: search EVERY installed-and-enabled provider in parallel
+        // (each call already has its own 8s timeout). The old code waited
+        // up to 30s for a CNC Verse provider to appear — with CNC gone
+        // that wait could never end and the spinner spun forever. If
+        // plugins are still loading (first seconds after launch), a
+        // short bounded wait lets them join this same search.
+        var providers = APIHolder.apis.toList()
+        if (providers.isEmpty()) {
+            repeat(10) {
+                if (providers.isNotEmpty()) return@repeat
+                kotlinx.coroutines.delay(500)
+                providers = APIHolder.apis.toList()
+            }
         }
-        val providers = cncProviders
         Log.d("SEARCH_DEBUG", "Search providers: ${providers.map { it.name }}")
         val masterList = mutableListOf<KinoSearchResult>()
         // V63: the plugin types EVERY search result "Anime" (all four
