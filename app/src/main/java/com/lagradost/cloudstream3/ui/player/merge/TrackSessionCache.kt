@@ -11,11 +11,11 @@ import com.lagradost.cloudstream3.ui.player.VideoLink
  * SourceGroups). Two consumers:
  *
  *  1. Labels — a group whose every probe came back empty (rows that
- *     showed "Unknown language" while the player's audio list really had
+ *     showed "unknown-language fallback" while the player's audio list really had
  *     Hindi + Telugu) now reads its languages from here: the label is
  *     corrected the moment the player knows, and the sheet is refreshed.
  *     Siblings of one source inherit the same languages.
- *  2. "Unknown language" is only ever shown when BOTH the playlist probe
+ *  2. "unknown-language fallback" is only ever shown when BOTH the playlist probe
  *     AND the player tracks have nothing. Nothing is guessed from track
  *     order.
  */
@@ -117,14 +117,20 @@ object QualitySwap {
     fun qualityChoices(group: SourceGroup): List<Pair<String, VideoLink>> =
         qualityChoicesMemberList(group.members)
 
-    /** Same, for a plain member list (the quality sheet only holds members). */
+    /** Same, for a plain member list (the quality sheet only holds members).
+     *  V70: HDHub4u groups carry several siblings whose names all say
+     *  "480p" — the sheet listed the SAME quality many times. One row per
+     *  DISTINCT label now; when several siblings share a label, the
+     *  best-ranked one (first in the members' ranked order) stands for it. */
     fun qualityChoicesMemberList(members: List<VideoLink>): List<Pair<String, VideoLink>> {
         return try {
             members.mapNotNull { member ->
                 val h = member.first?.let { StreamShapeProbe.shapeOf(it.url)?.maxHeight } ?: 0
                 val label = if (h > 0) "${h}p" else SmartMergeManager.qualityFromName(member.first?.name.orEmpty())
                 if (label != null) label to member else null
-            }.sortedBy { it.first.removeSuffix("p").toIntOrNull() ?: 0 }
+            }
+                .distinctBy { it.first }
+                .sortedBy { it.first.removeSuffix("p").toIntOrNull() ?: 0 }
         } catch (error: Exception) {
             Log.e(TAG, "qualityChoices failed: ${error.message}")
             emptyList()

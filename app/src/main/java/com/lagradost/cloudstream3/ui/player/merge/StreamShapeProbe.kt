@@ -2,7 +2,7 @@ package com.lagradost.cloudstream3.ui.player.merge
 
 import android.util.Log
 import com.lagradost.cloudstream3.utils.ExtractorLink
-import com.lagradost.cloudstream3.utils.QualityProbe
+import com.lagradost.cloudstream3.utils.ExtractorLinkType
 import kotlinx.coroutines.async
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -12,6 +12,10 @@ import java.util.concurrent.ConcurrentHashMap
 /**
  * V68: what a link's HLS master playlist actually contains — the shape
  * the labels and the ranking use. Cached per URL for the session.
+ * V70: probeTop() was never called anywhere — the cache stayed empty,
+ * every label read "unknown-language fallback". The sheet now probes the top
+ * links on open (see SmartMergeManager.warmShapes) and the late
+ * refresh pass corrects the labels.
  */
 data class StreamShape(
     val variants: Int,
@@ -56,7 +60,7 @@ object StreamShapeProbe {
         url?.let { cache[it] }
 
     suspend fun probe(link: ExtractorLink): StreamShape? = withContext(Dispatchers.IO) {
-        if (link.type != com.lagradost.cloudstream3.utils.ExtractorLinkType.M3U8) {
+        if (link.type != ExtractorLinkType.M3U8) {
             val direct = StreamShape(0, 0, 0, emptyList(), StreamShape.Kind.DIRECT)
             cache[link.url] = direct
             return@withContext direct
@@ -64,8 +68,8 @@ object StreamShapeProbe {
         cache[link.url]?.let { return@withContext it }
         try {
             withTimeoutOrNull(PROBE_TIMEOUT_MS) {
-                // QualityProbe.requestHeaders is private at b00156e — build
-                // the headers here the same way (link.headers + UA + referer).
+                // QualityProbe.requestHeaders is private — build the headers
+                // here the same way (link.headers + UA + referer).
                 val headers = buildMap {
                     putAll(link.headers)
                     put("User-Agent", link.headers["User-Agent"] ?: com.lagradost.cloudstream3.USER_AGENT)

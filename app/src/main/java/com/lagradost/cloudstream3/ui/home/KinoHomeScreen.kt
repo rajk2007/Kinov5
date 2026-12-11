@@ -136,13 +136,8 @@ private fun HomeHeader(onSearchClick: () -> Unit) {
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text("KINO", color = KinoRed, fontSize = 30.sp, fontWeight = FontWeight.Black)
-        // V67: the build's identity, on a plate — the first thing to check
-        // on every install: which build is actually on the phone.
-        Text(
-            com.lagradost.cloudstream3.ui.buildinfo.BuildStamp.short(),
-            color = Color.White.copy(alpha = 0.55f),
-            fontSize = 10.sp
-        )
+        // V70: the build chip leaves the home header — the identity plate
+        // was clutter Raj did not want next to the logo.
         IconButton(onClick = onSearchClick) { Icon(Icons.Filled.Search, "Search", tint = Color.White) }
     }
 }
@@ -244,11 +239,16 @@ private fun HeroBanner(
                             .matchParentSize()
                             .background(
                                 Brush.verticalGradient(
+                                    // V70: the fade is MINIMAL — Raj wants the full
+                                    // poster visible. 12% at the top, 14% at the bottom,
+                                    // edge colors only 85% opaque so the art shows
+                                    // through the fade (the poster is Fit, the whole
+                                    // art is already on screen).
                                     colorStops = arrayOf(
-                                        0.0f to KinoBackground,
-                                        0.30f to Color.Transparent,
-                                        0.70f to Color.Transparent,
-                                        1.0f to KinoBackground,
+                                        0.0f to KinoBackground.copy(alpha = 0.85f),
+                                        0.12f to Color.Transparent,
+                                        0.86f to Color.Transparent,
+                                        1.0f to KinoBackground.copy(alpha = 0.85f),
                                     )
                                 )
                             )

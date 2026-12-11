@@ -2634,6 +2634,46 @@ class ResultViewModel2 : ViewModel() {
         if (providerRecs.isEmpty()) {
             viewModelScope.launchSafe {
                 try {
+                    // V70: TMDB FIRST — the provider genre-page loop below
+                    // needs 2+ provider page loads and a provider search
+                    // (many seconds on a slow network, and on HDHub4u it
+                    // often produced 0 rows). TMDB recommendations are one
+                    // fast call and the panel appears reliably.
+                    val tmdbRows = runCatching {
+                        val search = com.lagradost.cloudstream3.api.TMDBApi.create()
+                            .searchMulti(apiKey = com.lagradost.cloudstream3.api.TMDBApi.API_KEY, query = loadResponse.name)
+                        val match = search.results.firstOrNull { result ->
+                            (result.media_type == "movie" || result.media_type == "tv") && result.id != null
+                        } ?: return@runCatching emptyList<SearchResponse>()
+                        val recs = com.lagradost.cloudstream3.api.TMDBApi.create()
+                            .getRecommendations(match.media_type!!, match.id!!, com.lagradost.cloudstream3.api.TMDBApi.API_KEY)
+                            .results.filter { it.id != null && (it.title ?: it.name) != null }
+                        val api = APIHolder.apis.firstOrNull()
+                            ?: return@runCatching emptyList<SearchResponse>()
+                        recs.map { result ->
+                            val title = (result.title ?: result.name)!!
+                            val poster = result.poster_path?.let { path ->
+                                com.lagradost.cloudstream3.api.TMDBApi.IMAGE_BASE_URL + path
+                            }
+                            if (result.media_type == "tv") {
+                                api.newTvSeriesSearchResponse(title, "https://www.themoviedb.org/tv/${result.id}") {
+                                    posterUrl = poster
+                                }
+                            } else {
+                                api.newMovieSearchResponse(title, "https://www.themoviedb.org/movie/${result.id}") {
+                                    posterUrl = poster
+                                }
+                            }
+                        }
+                    }.getOrDefault(emptyList())
+                    if (tmdbRows.size >= 3 &&
+                        _recommendations.value.isNullOrEmpty() &&
+                        currentResponse?.url == loadResponse.url
+                    ) {
+                        Log.i("KinoMerge", "More Like This via TMDB (first): ${tmdbRows.size} rows")
+                        _recommendations.postValue(tmdbRows.take(20))
+                        return@launchSafe
+                    }
                     val genres = loadResponse.tags.orEmpty().take(3)
                     // V67: no tags ≠ no panel. The old early-return killed "More
                     // Like This" for every title whose provider sent no genre
@@ -2733,51 +2773,8 @@ class ResultViewModel2 : ViewModel() {
                         (fallback + searched).distinctBy { it.name.lowercase() }.take(20)
                     }
 
-                    // V69: HDHub4u's main pages are category pages ("Hindi
-                    // Dubbed", "Dual Audio"), and its titles carry no genre
-                    // tags — the genre loop above produced NOTHING for
-                    // movies, so More Like This never appeared. When the
-                    // provider loop gave nothing, ask TMDB for the real
-                    // recommendations of the same title and publish those.
-                    var list = finalList
-                    if (list.size < 3) {
-                        val tmdbRecs = runCatching {
-                            val search = com.lagradost.cloudstream3.api.TMDBApi.create()
-                                .searchMulti(apiKey = com.lagradost.cloudstream3.api.TMDBApi.API_KEY, query = loadResponse.name)
-                            val match = search.results.firstOrNull { result ->
-                                (result.media_type == "movie" || result.media_type == "tv") && result.id != null
-                            } ?: return@runCatching emptyList<SearchResponse>()
-                            val recs = com.lagradost.cloudstream3.api.TMDBApi.create()
-                                .getRecommendations(match.media_type!!, match.id!!, com.lagradost.cloudstream3.api.TMDBApi.API_KEY)
-                                .results.filter { it.id != null && (it.title ?: it.name) != null }
-                            // Build the rows with the search-response builders
-                            // (the raw constructors are ERROR-deprecated).
-                            // The builders are MainAPI extensions; any loaded
-                            // provider is a MainAPI receiver.
-                            val api = APIHolder.apis.firstOrNull()
-                                ?: return@runCatching emptyList<SearchResponse>()
-                            recs.map { result ->
-                                val title = (result.title ?: result.name)!!
-                                val poster = result.poster_path?.let { path ->
-                                    com.lagradost.cloudstream3.api.TMDBApi.IMAGE_BASE_URL + path
-                                }
-                                if (result.media_type == "tv") {
-                                    api.newTvSeriesSearchResponse(title, "https://www.themoviedb.org/tv/${result.id}") {
-                                        posterUrl = poster
-                                    }
-                                } else {
-                                    api.newMovieSearchResponse(title, "https://www.themoviedb.org/movie/${result.id}") {
-                                        posterUrl = poster
-                                    }
-                                }
-                            }
-                        }.getOrDefault(emptyList())
-                        if (tmdbRecs.isNotEmpty()) {
-                            Log.i("KinoMerge", "More Like This via TMDB: ${tmdbRecs.size} rows")
-                            _recommendations.postValue(tmdbRecs.take(20))
-                            return@launchSafe
-                        }
-                    }
+                    val list = finalList
+
                     // only publish if the provider itself still has nothing (and the
                     // user has not navigated to another title meanwhile)
                     // V67: was `isNotEmpty()` — a genre page that returned only

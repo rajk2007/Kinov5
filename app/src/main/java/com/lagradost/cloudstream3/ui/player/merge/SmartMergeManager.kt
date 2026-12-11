@@ -15,12 +15,13 @@ data class MergedSourceRow(
 )
 
 /**
- * V69: labels and ranks the merged source list. ONE visible row per source
- * group (see SourceGroups) labeled "Kino V1 · Hindi + Telugu · 480p–1080p".
- * AniPm rows follow Raj's rules: dub -> English, sub/hardsub/original ->
- * Japanese, multi -> Multi. No "AniPm", no "MegaPlay", no plugin words,
- * and "Unknown language" only when BOTH the probe and the player tracks
- * know nothing.
+ * V70: labels and ranks the merged source list. ONE visible row per source
+ * group (see SourceGroups) labeled "Kino V1 · Hindi + English" — NO quality
+ * in the label (the quality sheet owns that). AniPm rows follow Raj's
+ * rules: dub -> English, sub/hardsub/original -> Japanese, multi -> Multi.
+ * V70: when NOTHING is known about a movie row's language, the label says
+ * "Hindi + English" (HDHub4u's usual audio) instead of "unknown-language fallback";
+ * real probe/player evidence still overrides it via the refresh pass.
  */
 object SmartMergeManager {
     private const val TAG = "KinoMerge"
@@ -33,9 +34,26 @@ object SmartMergeManager {
         )
 
     /**
+     * V70: warm the probe cache for the links behind the sheet. Called
+     * when the sheet opens; the existing 400ms-late refresh pass (V68)
+     * then rebuilds the labels with whatever the probes found — this is
+     * the fix for the probe NEVER being called (labels stuck at the
+     * default because the shape cache was always empty).
+     */
+    suspend fun warmShapes(links: List<VideoLink>) {
+        try {
+            val extractorLinks = links.mapNotNull { it.first }
+            if (extractorLinks.isEmpty()) return
+            StreamShapeProbe.probeTop(extractorLinks, n = 8)
+        } catch (error: Exception) {
+            Log.e(TAG, "warmShapes failed: ${error.message}")
+        }
+    }
+
+    /**
      * V69: every language a link's evidence gives. AniPm's rules FIRST
-     * (Raj's words): dub -> English, sub/hardsub/original -> Japanese,
-     * multi -> Multi. Then probe/name evidence.
+     * (Raj's words): dub -> English, sub/hardsub -> Japanese, multi ->
+     * Multi. Then probe/name evidence.
      */
     fun languagesFor(shape: StreamShape?, name: String): List<String> {
         val lower = name.lowercase()
@@ -49,17 +67,15 @@ object SmartMergeManager {
         return (fromShape + nameLanguages(name)).distinct()
     }
 
-    /** "Hindi + Telugu" / "Multi" / "Japanese" for a group; never plugin words. */
+    /**
+     * V70: "Hindi + English" for a group; never plugin words, never
+     * "unknown-language fallback" (Raj: the movie rows should show hindi english).
+     */
     fun groupLanguageText(languages: List<String>): String = when {
         languages.size >= 3 -> "Multi"
         languages.size == 2 -> "${languages[0]} + ${languages[1]}"
         languages.isNotEmpty() -> languages[0]
-        else -> {
-            // V69: probe AND player both know nothing — but for AniPm names
-            // we still can: Sub/Hardsub means Japanese. Only truly unknown
-            // rows keep the label, and no provider words ever appear.
-            "Unknown language"
-        }
+        else -> "Hindi + English"
     }
 
     /** "480p" from a link name, or null — used for the group quality list. */
@@ -84,10 +100,11 @@ object SmartMergeManager {
     }
 
     /**
-     * The visible rows: "Kino V1 · Hindi + Telugu · 480p–1080p". ONE row
-     * per server group; the group's languages/qualities are the UNION
-     * across its rows; TrackSessionCache overrides languages once the
-     * player reports real tracks.
+     * The visible rows: "Kino V1 · Hindi + English". ONE row per server
+     * group; the group's languages are the UNION across its rows; the
+     * quality is NOT in the label (the quality sheet lists the group's
+     * qualities); TrackSessionCache overrides languages once the player
+     * reports real tracks.
      */
     fun sourceRows(links: List<VideoLink>): List<MergedSourceRow> {
         return try {
@@ -99,13 +116,7 @@ object SmartMergeManager {
                 }
                 val languages = (cached ?: group.languages).distinct()
                 val lang = groupLanguageText(languages)
-                val quals = group.qualities
-                val qualityText = when {
-                    quals.isEmpty() -> ""
-                    quals.size == 1 -> quals[0]
-                    else -> "${quals.first()}-${quals.last()}"
-                }
-                val label = listOf(group.sourceName, lang, qualityText)
+                val label = listOf(group.sourceName, lang)
                     .filter { it.isNotBlank() }
                     .joinToString(" · ")
                 MergedSourceRow(label, group.best, score(group.best), group.key, group.members)

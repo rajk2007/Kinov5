@@ -1190,11 +1190,16 @@ class GeneratorPlayer : FullScreenPlayer() {
             selectSourceDialog = sheet
             sheet.setOnDismissListener { selectSourceDialog = null; trackSheetOpening = false }
             sheet.show()
-            // V68: the sheet opened fast with what is known; the labels'
-            // final pass (probes may have landed by now) runs OFF the main
-            // thread and only refreshes the OPEN sheet — no rebuild, no
-            // stack of jobs per tap.
+            // V70: the probe was never actually run before — warm the top
+            // links' shapes NOW so the late refresh pass has real
+            // languages/heights to label the rows with (kills "Hindi +
+            // English" defaults when the playlist can be read).
             ioSafe {
+                try {
+                    com.lagradost.cloudstream3.ui.player.merge.SmartMergeManager.warmShapes(links)
+                } catch (warmError: Exception) {
+                    Log.e("KinoMerge", "warmShapes failed: ${warmError.message}")
+                }
                 try {
                     kotlinx.coroutines.delay(400L)
                     if (selectSourceDialog?.isShowing == true) {
