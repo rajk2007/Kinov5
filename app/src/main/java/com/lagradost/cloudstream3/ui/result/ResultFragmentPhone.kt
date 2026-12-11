@@ -1327,7 +1327,10 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
                         loadTrailer()
                         player.handleEvent(CSPlayerEvent.Play)
                     }
-                    isYouTubeUrl(current.second) && showTrailerEmbed(current.second) -> Unit
+                    // V69: the in-app embed gets ONE shot; when it cannot
+                    // even start (no key parsed = false), hand the trailer
+                    // to the browser instead of silently doing nothing.
+                    isYouTubeUrl(current.second) && runCatching { showTrailerEmbed(current.second) }.getOrDefault(false) -> Unit
                     else -> {
                         runCatching {
                             startActivity(

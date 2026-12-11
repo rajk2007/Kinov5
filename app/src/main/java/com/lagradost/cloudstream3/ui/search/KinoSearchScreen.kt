@@ -31,6 +31,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil3.compose.AsyncImage
+import coil3.network.NetworkHeaders
+import coil3.network.httpHeaders
 import coil3.request.ImageRequest
 import coil3.request.crossfade
 import com.lagradost.cloudstream3.TvType
@@ -218,6 +220,19 @@ fun ProviderResultCard(result: KinoSearchResult, onClick: () -> Unit) {
             AsyncImage(
                 model = ImageRequest.Builder(posterContext)
                     .data(if (posterAttempt == 0) posterUrl else "$posterUrl#r$posterAttempt")
+                    // V69: AniPm/ani.pm poster URLs are hotlink-protected —
+                    // without a Referer every load failed twice and the row
+                    // fell to the first-letter placeholder. Send the site's
+                    // own Referer (and a browser UA) like CloudStream's
+                    // image loader does.
+                    .httpHeaders(
+                        NetworkHeaders.Builder().also { headers ->
+                            runCatching {
+                                headers["Referer"] = java.net.URI(posterUrl).let { "${it.scheme}://${it.host}/" }
+                            }
+                            headers["User-Agent"] = "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+                        }.build()
+                    )
                     .crossfade(150)
                     .build(),
                 onState = { state ->

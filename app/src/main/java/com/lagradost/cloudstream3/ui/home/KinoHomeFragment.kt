@@ -71,10 +71,11 @@ object KinoTapResolver {
     // Video / Hotstar / Disney mirrors, so the tokens must match their
     // names AND class names (none of the classes contained the old "cnc"
     // token — the Netflix mirror only worked by accident).
-    private val targetProviders = listOf(
-        "cncverse", "netflix", "primevideo", "hotstar", "disney",
-        "moviebox", "castle", "netmirror", "pikashow"
-    )
+    // V69: the providers Raj actually uses — HDHub4u for movies/series,
+    // AniPm for anime. The V60 list named CNC Verse's providers, which
+    // are uninstalled now: every home tap matched ZERO providers and
+    // dumped the user on the search screen.
+    private val targetProviders = listOf("hdhub4u", "anipm", "megaplay")
 
     fun cachedResult(movie: MovieResult): SearchResponse? = cache[key(movie)]
 
@@ -115,11 +116,14 @@ object KinoTapResolver {
             val classLower = api::class.java.simpleName.lowercase()
             targetProviders.any { nameLower.contains(it) || classLower.contains(it) }
         }
-        if (apis.isEmpty()) return null
+        // V69: when no target provider matched by name, fall back to EVERY
+        // enabled provider instead of giving up (which sent the tap to the
+        // search screen).
+        val searchApis = apis.ifEmpty { APIHolder.apis.toList() }
         // V46: parallel — the wall-clock wait is the slowest single provider,
         // not the sum of all of them
         val responses = coroutineScope {
-            apis.map { api ->
+            searchApis.map { api ->
                 async {
                     runCatching {
                         withTimeoutOrNull(SEARCH_TIMEOUT_MS) {

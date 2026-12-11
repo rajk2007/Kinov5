@@ -36,6 +36,8 @@ import com.lagradost.cloudstream3.LoadResponse.Companion.isMovie
 import com.lagradost.cloudstream3.LoadResponse.Companion.readIdFromString
 import com.lagradost.cloudstream3.MainActivity
 import com.lagradost.cloudstream3.MovieLoadResponse
+import com.lagradost.cloudstream3.newMovieSearchResponse
+import com.lagradost.cloudstream3.newTvSeriesSearchResponse
 import com.lagradost.cloudstream3.ProviderType
 import com.lagradost.cloudstream3.R
 import com.lagradost.cloudstream3.Score
@@ -2731,17 +2733,62 @@ class ResultViewModel2 : ViewModel() {
                         (fallback + searched).distinctBy { it.name.lowercase() }.take(20)
                     }
 
+                    // V69: HDHub4u's main pages are category pages ("Hindi
+                    // Dubbed", "Dual Audio"), and its titles carry no genre
+                    // tags — the genre loop above produced NOTHING for
+                    // movies, so More Like This never appeared. When the
+                    // provider loop gave nothing, ask TMDB for the real
+                    // recommendations of the same title and publish those.
+                    var list = finalList
+                    if (list.size < 3) {
+                        val tmdbRecs = runCatching {
+                            val search = com.lagradost.cloudstream3.api.TMDBApi.create()
+                                .searchMulti(apiKey = com.lagradost.cloudstream3.api.TMDBApi.API_KEY, query = loadResponse.name)
+                            val match = search.results.firstOrNull { result ->
+                                (result.media_type == "movie" || result.media_type == "tv") && result.id != null
+                            } ?: return@runCatching emptyList<SearchResponse>()
+                            val recs = com.lagradost.cloudstream3.api.TMDBApi.create()
+                                .getRecommendations(match.media_type!!, match.id!!, com.lagradost.cloudstream3.api.TMDBApi.API_KEY)
+                                .results.filter { it.id != null && (it.title ?: it.name) != null }
+                            // Build the rows with the search-response builders
+                            // (the raw constructors are ERROR-deprecated).
+                            // The builders are MainAPI extensions; any loaded
+                            // provider is a MainAPI receiver.
+                            val api = APIHolder.apis.firstOrNull()
+                                ?: return@runCatching emptyList<SearchResponse>()
+                            recs.map { result ->
+                                val title = (result.title ?: result.name)!!
+                                val poster = result.poster_path?.let { path ->
+                                    com.lagradost.cloudstream3.api.TMDBApi.IMAGE_BASE_URL + path
+                                }
+                                if (result.media_type == "tv") {
+                                    api.newTvSeriesSearchResponse(title, "https://www.themoviedb.org/tv/${result.id}") {
+                                        posterUrl = poster
+                                    }
+                                } else {
+                                    api.newMovieSearchResponse(title, "https://www.themoviedb.org/movie/${result.id}") {
+                                        posterUrl = poster
+                                    }
+                                }
+                            }
+                        }.getOrDefault(emptyList())
+                        if (tmdbRecs.isNotEmpty()) {
+                            Log.i("KinoMerge", "More Like This via TMDB: ${tmdbRecs.size} rows")
+                            _recommendations.postValue(tmdbRecs.take(20))
+                            return@launchSafe
+                        }
+                    }
                     // only publish if the provider itself still has nothing (and the
                     // user has not navigated to another title meanwhile)
                     // V67: was `isNotEmpty()` — a genre page that returned only
                     // 4-5 rows (or a partially failed page) dropped the whole
                     // panel. Any list of 3+ is worth showing.
-                    if (finalList.size >= 3 &&
+                    if (list.size >= 3 &&
                         _recommendations.value.isNullOrEmpty() &&
                         currentResponse?.url == loadResponse.url
                     ) {
                         Log.i("KinoMerge", "More Like This built async: ${finalList.size} rows")
-                        _recommendations.postValue(finalList)
+                        _recommendations.postValue(list)
                     }
                 } catch (t: Throwable) {
                     logError(t)

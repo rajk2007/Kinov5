@@ -61,6 +61,8 @@ fun kinoPreferredAudioIso(language: String): String? =
 fun isKinoPlaybackSource(name: String?): Boolean {
     if (name.isNullOrBlank()) return true
     val lower = name.lowercase()
+    // V69: 10Gbps never works (Raj) — its links never reach the sheet.
+    if (lower.contains("10gbps") || lower.contains("10 gbps")) return false
     val mirrorTokens = listOf("vela", "atlas", "evion", "selfhost", "titan", "lyra")
     return mirrorTokens.none { lower.contains(it) }
 }
@@ -83,6 +85,9 @@ fun kinoLinkLanguageTier(
     val prefLower = preferred.lowercase()
 
     // 0: multi-audio masters — Vexon and any name that says multi/dual audio.
+    // V69: PlayDrive and HDStream4u sit above even those — Raj: they work
+    // most of the time, so playback STARTS there.
+    if (lower.contains("playdrive") || lower.contains("hdstream4u")) return -1
     if (n.contains("Vexon", ignoreCase = true)) return 0
     if (lower.contains("multi") || lower.contains("dual audio") || lower.contains("dual-audio")) return 0
 

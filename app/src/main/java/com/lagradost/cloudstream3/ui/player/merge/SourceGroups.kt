@@ -4,22 +4,16 @@ import android.util.Log
 import com.lagradost.cloudstream3.ui.player.VideoLink
 
 /**
- * V68: ONE visible row per source. HDHub4u emits many rows per server —
- * 480p/720p/1080p Instant, 480p/720p/1080p T3 … — and a flat list draws
- * one row per link. Now every link of the same (provider, source) lands
- * in ONE SourceGroup:
+ * V69: ONE visible row per source. HDHub4u link names are like
+ * "1080p PlayDrive 1080p" or "480p instant 480p" — quality words AROUND
+ * the server token. The server is what remains after stripping every
+ * quality token from the WHOLE name ("PlayDrive", "instant", "T3").
+ * Every link of the same server lands in ONE SourceGroup:
  *
- *  - key = source name with the quality words removed
- *    (\d{3,4}p, 4K, 2160p, "up to", "Auto", size words);
- *  - languages = the UNION across the group's rows (one per language);
- *  - qualities = the UNION of the rows' heights (480p, 720p, 1080p…);
- *  - label = "{languages} • {lowest}p–{highest}p • {source}" (no "Auto").
- *
- * Row data that a probe or the player later discovers lands in the same
- * group (see TrackSessionCache), so a row that probed empty no longer
- * says "Unknown language" once its sibling or its own player tracks are
- * known: the group's label is computed from the union, never from one
- * member's probe alone.
+ *  - languages = the UNION across the group's rows;
+ *  - qualities = the UNION of the rows' heights;
+ *  - display name = "Kino V1", "Kino V2", … — stable per session, V1/V2
+ *    reserved for PlayDrive/HDStream4u (Raj: they work most of the time).
  */
 data class SourceGroup(
     val key: String,
@@ -46,24 +40,6 @@ data class SourceGroup(
 
     /** The best member (ranked order is kept). */
     val best: VideoLink get() = members.first()
-
-    /**
-     * "Hindi + Telugu • 480p–1080p • Instant" — single quality collapses
-     * to "480p", and a source with no known height keeps whatever the
-     * name says. No "Auto", no "up to".
-     */
-    fun label(): String {
-        val lang = SmartMergeManager.groupLanguageText(languages)
-        val quals = qualities
-        val qualityText = when {
-            quals.isEmpty() -> ""
-            quals.size == 1 -> quals[0]
-            else -> "${quals.first()}-${quals.last()}"
-        }
-        return listOf(lang, qualityText, sourceName)
-            .filter { it.isNotBlank() }
-            .joinToString(" • ")
-    }
 }
 
 object SourceGroups {
@@ -75,31 +51,63 @@ object SourceGroups {
         RegexOption.IGNORE_CASE
     )
 
-    /** "Instant 720p" -> "Instant"; "T3 1080p" -> "T3". */
+    /** "1080p PlayDrive 1080p" -> "PlayDrive"; "480p instant 480p" -> "instant". */
     fun stripQuality(sourceName: String): String =
-        qualityStrip.replace(sourceName, "")
+        qualityStrip.replace(sourceName, " ")
             .replace("""[-_]+\s*$""".toRegex(), "")
             .replace("""\s{2,}""".toRegex(), " ")
             .trim()
 
     /**
-     * Groups ranked links by (quality-stripped source). Links whose
-     * stripped name is empty (rare) keep their own group keyed by the
-     * URL host so they never merge into a stranger's group.
+     * V69: links whose server is on the dead list never reach the sheet
+     * (Raj: 10Gbps never works).
+     */
+    private val deadServers = listOf("10gbps", "10 gbps")
+
+    /** Display names: V1 = PlayDrive, V2 = HDStream4u, then V3, V4… in
+     *  first-seen order. Stable for the whole app session. */
+    private val displayNames = HashMap<String, String>()
+    private val fixedNames = linkedMapOf(
+        "playdrive" to "Kino V1",
+        "hdstream4u" to "Kino V2",
+    )
+
+    /** "PlayDrive" -> "Kino V1"; "instant" -> "Kino V3" (first seen). */
+    @Synchronized
+    fun displayName(server: String): String {
+        val lower = server.lowercase().trim()
+        fixedNames[lower]?.let { return it }
+        return displayNames.getOrPut(lower) {
+            "Kino V${fixedNames.size + displayNames.size + 1}"
+        }
+    }
+
+    /** Reset only in tests; the session map keeps labels stable. */
+    @Synchronized
+    fun resetDisplayNames() {
+        displayNames.clear()
+    }
+
+    /**
+     * Groups ranked links by their server token. Dead servers are dropped
+     * BEFORE grouping. Links whose stripped name is empty keep their own
+     * group keyed by the URL host so they never merge into a stranger's group.
      */
     fun group(links: List<VideoLink>): List<SourceGroup> {
         return try {
             val byKey = LinkedHashMap<String, MutableList<VideoLink>>()
             links.forEach { link ->
+                val name = link.first?.name.orEmpty()
                 val rawSource = link.first?.source.orEmpty()
-                val namedSource = if (rawSource.isBlank()) {
-                    // the leading word of the link name
-                    val name = link.first?.name.orEmpty()
-                    name.substringBefore(' ').substringBefore('[').trim()
-                } else rawSource
-                val stripped = stripQuality(namedSource)
-                // Host of the URL as the group key's tail — plain string
-                // parsing (no okhttp dependency here).
+                // V69: use the WHOLE name (quality words surround the server
+                // token: "1080p PlayDrive 1080p"), not the first word — the
+                // first word IS the quality and the old code grouped every
+                // link under the empty host-key.
+                val stripped = stripQuality(name)
+                val server = stripped.ifBlank { name.trim() }
+                val lower = server.lowercase()
+                if (deadServers.any { lower.contains(it) }) return@forEach
+
                 val host = link.first?.url
                     ?.substringAfter("://", "")
                     ?.substringBefore("/")
@@ -108,12 +116,11 @@ object SourceGroups {
                 byKey.getOrPut(key) { mutableListOf() }.add(link)
             }
             byKey.map { (key, members) ->
+                val serverToken = key.substringAfter('|')
                 SourceGroup(
                     key = key,
-                    provider = "",
-                    sourceName = key.substringAfter('|').ifBlank {
-                        members.first().first?.source.orEmpty()
-                    },
+                    provider = members.first().first?.source.orEmpty(),
+                    sourceName = displayName(serverToken),
                     members = members,
                 )
             }

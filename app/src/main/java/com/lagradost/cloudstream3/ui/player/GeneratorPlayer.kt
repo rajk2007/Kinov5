@@ -603,8 +603,10 @@ class GeneratorPlayer : FullScreenPlayer() {
         // quality sheet offers the group's siblings. Key shape matches
         // SourceGroups.group(): "|<stripped source>".
         currentSelectedGroupKey = try {
+            // V69: the whole name (quality words surround the server token),
+            // exactly like SourceGroups.group() computes it.
             val namedSource = link.first?.source.orEmpty().ifBlank {
-                link.first?.name.orEmpty().substringBefore(' ').substringBefore('[').trim()
+                link.first?.name.orEmpty().substringBefore('[').trim()
             }
             com.lagradost.cloudstream3.ui.player.merge.SourceGroups
                 .stripQuality(namedSource)
@@ -1132,11 +1134,7 @@ class GeneratorPlayer : FullScreenPlayer() {
                 Log.e("KinoMerge", "sourceRows failed: ${mergeError.message}")
                 emptyList()
             }
-            // V68: what each other provider returned for THIS episode —
-            // a silent empty merge was invisible.
-            val episodeKey = (viewModel.state.generatorState?.meta as? ResultEpisode)
-                ?.let { it.apiName to it.id }
-            val report = episodeKey?.let { RepoLinkGenerator.companionReport(it) } ?: emptyList()
+
             lateinit var sheet: KinoTrackSheetDialog
             sheet = KinoTrackSheetDialog(
                 context = ctx,
@@ -1144,7 +1142,6 @@ class GeneratorPlayer : FullScreenPlayer() {
                 audioTracks = tracks.allAudioTracks,
                 sources = links,
                 sourceRows = mergeRows,
-                companionReport = report,
                 selectedSource = currentSelectedLink,
                 subtitles = availableSubtitles,
                 selectedAudio = tracks.currentAudioTrack,

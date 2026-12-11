@@ -3,30 +3,24 @@ package com.lagradost.cloudstream3.ui.player.merge
 import android.util.Log
 import com.lagradost.cloudstream3.ui.player.VideoLink
 import com.lagradost.cloudstream3.ui.result.kinoLinkLanguageTier
-import com.lagradost.cloudstream3.ui.result.kdesaLanguageLabel
-import com.lagradost.cloudstream3.ui.result.parseKdesaLanguage
-import com.lagradost.cloudstream3.ui.result.parseLanguageFromLinkName
-import com.lagradost.cloudstream3.ui.result.parseQualityFromLinkName
 
 /** One visible row after the merge: the group's label + its best link. */
 data class MergedSourceRow(
     val label: String,
     val link: VideoLink,
     val score: Int,
-    /** V68: the whole group behind the row — the quality sheet's swap list. */
+    /** V69: the whole group behind the row — the quality sheet's swap list. */
     val groupKey: String? = null,
     val members: List<VideoLink> = emptyList(),
 )
 
 /**
- * V68: labels and ranks the merged source list. The ranking is the
- * language-aware tier (kinoLinkLanguageTier), shape-driven: ADAPTIVE
- * multi-audio masters first, then the preferred language's rows, then
- * the rest. ONE visible row per source group (see SourceGroups) — the
- * group's languages/qualities are the UNION across its rows, and
- * TrackSessionCache overrides a group's languages once the player
- * reports real tracks, so "Unknown language" only survives when probe
- * AND player both know nothing.
+ * V69: labels and ranks the merged source list. ONE visible row per source
+ * group (see SourceGroups) labeled "Kino V1 · Hindi + Telugu · 480p–1080p".
+ * AniPm rows follow Raj's rules: dub -> English, sub/hardsub/original ->
+ * Japanese, multi -> Multi. No "AniPm", no "MegaPlay", no plugin words,
+ * and "Unknown language" only when BOTH the probe and the player tracks
+ * know nothing.
  */
 object SmartMergeManager {
     private const val TAG = "KinoMerge"
@@ -38,25 +32,38 @@ object SmartMergeManager {
                 .thenByDescending { it.first?.let { link -> StreamShapeProbe.shapeOf(link.url)?.maxHeight } ?: 0 }
         )
 
-    /** Every language a link's shape and name evidence give — no guesses. */
+    /**
+     * V69: every language a link's evidence gives. AniPm's rules FIRST
+     * (Raj's words): dub -> English, sub/hardsub/original -> Japanese,
+     * multi -> Multi. Then probe/name evidence.
+     */
     fun languagesFor(shape: StreamShape?, name: String): List<String> {
+        val lower = name.lowercase()
+        val animeLanguages = mutableListOf<String>()
+        if (lower.contains("dub")) animeLanguages.add("English")
+        if (lower.contains("hardsub") || lower.contains("hard sub")) animeLanguages.add("Japanese")
+        if (lower.contains("sub") && !lower.contains("hardsub") && !lower.contains("dub")) animeLanguages.add("Japanese")
+        if (lower.contains("multi")) animeLanguages.add("Multi")
+        if (animeLanguages.isNotEmpty()) return animeLanguages.distinct()
         val fromShape = shape?.audioLanguages.orEmpty()
         return (fromShape + nameLanguages(name)).distinct()
     }
 
-    /** "Hindi + Telugu" / "Multi audio" / "Unknown language" for a group. */
+    /** "Hindi + Telugu" / "Multi" / "Japanese" for a group; never plugin words. */
     fun groupLanguageText(languages: List<String>): String = when {
-        languages.size >= 3 -> "Multi audio"
+        languages.size >= 3 -> "Multi"
         languages.size == 2 -> "${languages[0]} + ${languages[1]}"
         languages.isNotEmpty() -> languages[0]
-        else -> "Unknown language"
+        else -> {
+            // V69: probe AND player both know nothing — but for AniPm names
+            // we still can: Sub/Hardsub means Japanese. Only truly unknown
+            // rows keep the label, and no provider words ever appear.
+            "Unknown language"
+        }
     }
 
     /** "480p" from a link name, or null — used for the group quality list. */
-    fun qualityFromName(name: String): String? =
-        parseKdesaQuality(name) ?: parseQualityFromLinkName(name)
-
-    private fun parseKdesaQuality(name: String): String? {
+    fun qualityFromName(name: String): String? {
         val match = Regex("""\b(2160|1080|720|480|360)p\b""", RegexOption.IGNORE_CASE).find(name)
         return match?.value?.lowercase()
     }
@@ -73,25 +80,20 @@ object SmartMergeManager {
         if (lower.contains("bengali")) found.add("Bengali")
         if (lower.contains("english")) found.add("English")
         if (lower.contains("japanese") || lower.contains("jap")) found.add("Japanese")
-        if (lower.contains("multi") || lower.contains("dual")) found.add("Multi audio")
         return found
     }
 
     /**
-     * The visible rows. ONE row per source group — every Instant row
-     * becomes one "Instant" entry, each showing the UNION of its
-     * languages and the range of its qualities. The group's hidden
-     * members stay in the ranked flat list that nextMirror() walks as
-     * backups. TrackSessionCache overrides a group's languages once the
-     * player reports real tracks. Same-label rows merge (the other
-     * becomes a hidden fallback).
+     * The visible rows: "Kino V1 · Hindi + Telugu · 480p–1080p". ONE row
+     * per server group; the group's languages/qualities are the UNION
+     * across its rows; TrackSessionCache overrides languages once the
+     * player reports real tracks.
      */
     fun sourceRows(links: List<VideoLink>): List<MergedSourceRow> {
         return try {
             val ranked = ranked(links)
             val groups = SourceGroups.group(ranked)
             val rows = groups.map { group ->
-                // The session cache speaks LAST: real player tracks win.
                 val cached = group.members.firstNotNullOfOrNull { member ->
                     TrackSessionCache.languagesFor(member.first?.url, group.key).takeIf { it.isNotEmpty() }
                 }
@@ -103,13 +105,12 @@ object SmartMergeManager {
                     quals.size == 1 -> quals[0]
                     else -> "${quals.first()}-${quals.last()}"
                 }
-                val label = listOf(lang, qualityText, group.sourceName)
+                val label = listOf(group.sourceName, lang, qualityText)
                     .filter { it.isNotBlank() }
-                    .joinToString(" • ")
+                    .joinToString(" · ")
                 MergedSourceRow(label, group.best, score(group.best), group.key, group.members)
             }
-            rows.distinctBy { it.label }
-                .sortedByDescending { it.score }
+            rows.sortedByDescending { it.score }
         } catch (error: Exception) {
             Log.e(TAG, "sourceRows failed: ${error.message}")
             emptyList()

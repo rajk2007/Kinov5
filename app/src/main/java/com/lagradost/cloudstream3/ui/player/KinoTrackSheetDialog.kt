@@ -40,8 +40,7 @@ class KinoTrackSheetDialog(
     /** V68: grouped, labeled rows from SmartMergeManager; empty when the
      *  merge is OFF — the sheet then renders the plain V67 list. */
     private val sourceRows: List<com.lagradost.cloudstream3.ui.player.merge.MergedSourceRow> = emptyList(),
-    /** V68: what each other provider returned for this episode. */
-    private val companionReport: List<String> = emptyList(),
+
     private val selectedSource: VideoLink? = null,
     private val initialSubtitles: Boolean = false,
     /** V68: quality choices from the source group's siblings (Option B):
@@ -203,19 +202,7 @@ class KinoTrackSheetDialog(
                 dismiss()
             }
         }
-        // V68: what the merge found, right where the user looks — so a
-        // missing provider is visible instead of silent.
-        if (companionReport.isNotEmpty()) {
-            binding.sheetContent.addView(sectionLabel("Also searched (other providers)"))
-            companionReport.forEach { line ->
-                binding.sheetContent.addView(android.widget.TextView(context).apply {
-                    text = line
-                    textSize = 12f
-                    setTextColor(0x99FFFFFF.toInt())
-                    setPadding(dp(16), dp(2), dp(16), dp(2))
-                })
-            }
-        }
+
     }
 
     private fun renderSubtitles(audioTab: TextView, subTab: TextView) {
