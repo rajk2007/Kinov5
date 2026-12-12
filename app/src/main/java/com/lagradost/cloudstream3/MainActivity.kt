@@ -1474,19 +1474,23 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
         }
 
         val contentRoot = findViewById<ViewGroup>(android.R.id.content)
-        val introView = ComposeView(this).apply {
-            setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
-        }
-        introView.setContent {
-            IntroScreen(onFinished = { contentRoot.removeView(introView) })
-        }
-        contentRoot.addView(
-            introView,
-            ViewGroup.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT
+        // V78: the intro plays only on the true first launch of this install.
+        if (this.getKey<Boolean>("kino_intro_done") != true) {
+            setKey("kino_intro_done", true)
+            val introView = ComposeView(this).apply {
+                setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+            }
+            introView.setContent {
+                IntroScreen(onFinished = { contentRoot.removeView(introView) })
+            }
+            contentRoot.addView(
+                introView,
+                ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
             )
-        )
+        }
 
         // Keep provider installation off the startup path so the intro can render immediately.
         lifecycleScope.launch(Dispatchers.IO) {

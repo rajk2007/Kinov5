@@ -69,7 +69,6 @@ import com.lagradost.cloudstream3.runAllAsync
 import com.lagradost.cloudstream3.sortUrls
 import com.lagradost.cloudstream3.syncproviders.AccountManager
 import com.lagradost.cloudstream3.syncproviders.AccountManager.Companion.secondsToReadable
-import com.lagradost.cloudstream3.api.TMDBApi
 import com.lagradost.cloudstream3.syncproviders.SyncAPI
 import com.lagradost.cloudstream3.syncproviders.providers.Kitsu
 import com.lagradost.cloudstream3.ui.APIRepository
@@ -378,103 +377,6 @@ fun LoadResponse.getId(): Int {
     // this fixes an issue with outdated api as getLoadResponseIdFromUrl might be fucked
     return (if (this is ResultViewModel2.LoadResponseFromSearch) this.id else null)
         ?: getLoadResponseIdFromUrl(uniqueUrl, apiName)
-}
-
-/**
- * V41: KDesa (an external plugin) sends no cast and no trailers, and its
- * loadResponse.url is a normal CloudStream HTTP url — there is no TMDB id
- * embedded to parse. So we look the title up on TMDB by name + media type
- * (derived from TvType), take the first matching result, and only then fetch
- * cast + videos. This is what actually lights up the existing cast row (V33)
- * and the trailer play button (V39) — the V39 url-parse approach never fired
- * because the assumed "movie|id|Title" url format does not exist.
- */
-private fun tmdbMediaTypeFor(type: com.lagradost.cloudstream3.TvType?): String? = when (type) {
-    com.lagradost.cloudstream3.TvType.Movie,
-    com.lagradost.cloudstream3.TvType.AnimeMovie -> "movie"
-    com.lagradost.cloudstream3.TvType.TvSeries,
-    com.lagradost.cloudstream3.TvType.Anime,
-    com.lagradost.cloudstream3.TvType.OVA,
-    com.lagradost.cloudstream3.TvType.Cartoon,
-    com.lagradost.cloudstream3.TvType.Documentary,
-    com.lagradost.cloudstream3.TvType.AsianDrama,
-    com.lagradost.cloudstream3.TvType.Others -> "tv"
-    else -> null
-}
-
-suspend fun enrichKdesaFromTmdb(loadResponse: LoadResponse): LoadResponse {
-    // V62: no early return — the TMDB poster swap below must run on EVERY
-    // load, even when the cast and trailers are already filled.
-    val name = loadResponse.name.takeIf { it.isNotBlank() } ?: return loadResponse
-    val mediaType = tmdbMediaTypeFor(loadResponse.type) ?: return loadResponse
-    runCatching {
-        val api = TMDBApi.create()
-        // 1) search by name, then take the first result whose media_type matches
-        val search = api.searchMulti(apiKey = TMDBApi.API_KEY, query = name)
-        val match = search.results.firstOrNull { result ->
-            (result.media_type?.equals(mediaType, true) == true) &&
-                (result.id != null)
-        } ?: return@runCatching
-
-        // 2) one details call with append_to_response=credits,videos
-        val enrichment = api.getDetailsEnrichment(
-            type = mediaType,
-            id = match.id,
-            apiKey = TMDBApi.API_KEY
-        )
-
-        // V62: TMDB art replaces the provider's posters — CNC Verse's are
-        // terrible. Everything downstream reads from this response: the
-        // details page, the download header cache (the Library's
-        // Downloading / Downloaded / Continue Watching cards) and the
-        // download requests. Search is NOT touched — provider posters stay
-        // there so search stays fast.
-        enrichment.poster_path?.let { path ->
-            loadResponse.posterUrl = TMDBApi.IMAGE_BASE_URL + path
-        }
-        enrichment.backdrop_path?.let { path ->
-            // V62.1: w1280, not the poster's w500 — the details backdrop is
-            // full screen width and w500 looks blurry scaled up to it.
-            loadResponse.backgroundPosterUrl = TMDBApi.BACKDROP_BASE_URL + path
-        }
-
-        // V61: fill the cast from TMDB when there is none, AND when the
-        // provider's cast has no images (CNC Verse sends names only) —
-        // TMDB's image cast replaces the name-only list.
-        // V61.1: read actors ONCE into a local. LoadResponse.actors is a
-        // `var`, so the `||` short-circuit cannot smart-cast the second
-        // read of loadResponse.actors (it could be mutated concurrently) —
-        // that broke the V61 build. A local val is stable for smart-cast.
-        val currentActors = loadResponse.actors
-        if (currentActors.isNullOrEmpty() ||
-            currentActors.none { !it.actor.image.isNullOrBlank() }) {
-            val cast = enrichment.credits?.cast.orEmpty()
-                .filter { !it.name.isNullOrBlank() }
-                .take(20)
-                .mapNotNull { member ->
-                    com.lagradost.cloudstream3.ActorData(
-                        actor = com.lagradost.cloudstream3.Actor(
-                            name = member.name!!,
-                            image = member.profile_path?.let { TMDBApi.IMAGE_BASE_URL + it },
-                        ),
-                        roleString = member.character?.takeIf { it.isNotBlank() },
-                    )
-                }
-            if (cast.isNotEmpty()) loadResponse.actors = cast
-        }
-
-        if (loadResponse.trailers.isEmpty()) {
-            enrichment.videos?.results.orEmpty()
-                .filter { it.site.equals("YouTube", true) && it.type.equals("Trailer", true) && !it.key.isNullOrBlank() }
-                .take(2)
-                .forEach { video ->
-                    loadResponse.addTrailer(
-                        trailerUrl = "https://www.youtube.com/watch?v=${video.key}",
-                    )
-                }
-        }
-    }
-    return loadResponse
 }
 
 private fun getLoadResponseIdFromUrl(url: String, apiName: String): Int {
@@ -1123,7 +1025,7 @@ class ResultViewModel2 : ViewModel() {
         val syncData = checkDuplicateData.syncData
 
         val imdbId = getImdbIdFromSyncData(syncData)
-        val tmdbId = getTMDbIdFromSyncData(syncData)
+        val providerId = getTMDbIdFromSyncData(syncData)
         val malId = syncData?.get(AccountManager.malApi.idPrefix)
         val aniListId = syncData?.get(AccountManager.aniListApi.idPrefix)
         val normalizedName = normalizeString(checkDuplicateData.name)
@@ -1135,7 +1037,7 @@ class ResultViewModel2 : ViewModel() {
 
             val checks = listOf(
                 { imdbId != null && getImdbIdFromSyncData(librarySyncData) == imdbId },
-                { tmdbId != null && getTMDbIdFromSyncData(librarySyncData) == tmdbId },
+                { providerId != null && getTMDbIdFromSyncData(librarySyncData) == providerId },
                 { malId != null && librarySyncData?.get(AccountManager.malApi.idPrefix) == malId },
                 { aniListId != null && librarySyncData?.get(AccountManager.aniListApi.idPrefix) == aniListId },
                 { normalizedName == normalizeString(it.name) && yearCheck }
@@ -1219,10 +1121,10 @@ class ResultViewModel2 : ViewModel() {
 
     private fun getTMDbIdFromSyncData(syncData: Map<String, String>?): String? {
         return safe {
-            val tmdbId = readIdFromString(
+            val providerId = readIdFromString(
                 syncData?.get(AccountManager.simklApi.idPrefix)
             )[SimklSyncServices.Tmdb]
-            if (tmdbId == "null") null else tmdbId
+            if (providerId == "null") null else providerId
         }
     }
 
@@ -2636,56 +2538,7 @@ class ResultViewModel2 : ViewModel() {
         if (providerRecs.isEmpty()) {
             viewModelScope.launchSafe {
                 try {
-                    // V70: TMDB FIRST — the provider genre-page loop below
-                    // needs 2+ provider page loads and a provider search
-                    // (many seconds on a slow network, and on HDHub4u it
-                    // often produced 0 rows). TMDB recommendations are one
-                    // fast call and the panel appears reliably.
-                    val tmdbRows = runCatching {
-                        // V74: bounded — on a dead TMDB path this call used to
-                        // burn its full 45s client cap before the genre
-                        // fallback below could run, so MLT took ~45s+ to
-                        // appear (or never). 12s cap: TMDB-first stays, but
-                        // the provider genre pages (the working path) take
-                        // over fast when TMDB is stalled.
-                        val search = withTimeoutOrNull(12_000L) {
-                            com.lagradost.cloudstream3.api.TMDBApi.create()
-                                .searchMulti(apiKey = com.lagradost.cloudstream3.api.TMDBApi.API_KEY, query = loadResponse.name)
-                        } ?: return@runCatching emptyList<SearchResponse>()
-                        val match = search.results.firstOrNull { result ->
-                            (result.media_type == "movie" || result.media_type == "tv") && result.id != null
-                        } ?: return@runCatching emptyList<SearchResponse>()
-                        val recs = withTimeoutOrNull(12_000L) {
-                            com.lagradost.cloudstream3.api.TMDBApi.create()
-                                .getRecommendations(match.media_type!!, match.id!!, com.lagradost.cloudstream3.api.TMDBApi.API_KEY)
-                        }?.results?.filter { it.id != null && (it.title ?: it.name) != null }
-                            ?: return@runCatching emptyList<SearchResponse>()
-                        val api = APIHolder.apis.firstOrNull()
-                            ?: return@runCatching emptyList<SearchResponse>()
-                        recs.map { result ->
-                            val title = (result.title ?: result.name)!!
-                            val poster = result.poster_path?.let { path ->
-                                com.lagradost.cloudstream3.api.TMDBApi.IMAGE_BASE_URL + path
-                            }
-                            if (result.media_type == "tv") {
-                                api.newTvSeriesSearchResponse(title, "https://www.themoviedb.org/tv/${result.id}") {
-                                    posterUrl = poster
-                                }
-                            } else {
-                                api.newMovieSearchResponse(title, "https://www.themoviedb.org/movie/${result.id}") {
-                                    posterUrl = poster
-                                }
-                            }
-                        }
-                    }.getOrDefault(emptyList())
-                    if (tmdbRows.size >= 3 &&
-                        _recommendations.value.isNullOrEmpty() &&
-                        currentResponse?.url == loadResponse.url
-                    ) {
-                        Log.i("KinoMerge", "More Like This via TMDB (first): ${tmdbRows.size} rows")
-                        _recommendations.postValue(tmdbRows.take(20))
-                        return@launchSafe
-                    }
+                    // V78: provider recommendations only; external metadata is gone.
                     val genres = loadResponse.tags.orEmpty().take(3)
                     // V67: no tags ≠ no panel. The old early-return killed "More
                     // Like This" for every title whose provider sent no genre
@@ -2695,7 +2548,7 @@ class ResultViewModel2 : ViewModel() {
                     // take the OTHER results) produces the panel.
 
                     // V37: homepage lists are named "Action Movies", "Sci-Fi Movies"...
-                    // while title tags are TMDB genre names ("Action", "Science
+                    // while title tags are provider genre names ("Action", "Science
                     // Fiction"), so exact equality never matched and More Like This
                     // never appeared. Match by keyword overlap instead, and also try
                     // the media type ("Movies"/"Series") so an animated movie lands in
@@ -2969,58 +2822,17 @@ class ResultViewModel2 : ViewModel() {
                     // V74: the page posts FIRST from the provider data — the
                     // details screen renders immediately (poster, title, plot,
                     // links all come from HDHub4u / AniPm, the network path
-                    // that WORKS). The TMDB enrichment (poster swap, cast
+                    // that WORKS). The provider enrichment (poster swap, cast
                     // images, trailers, backdrop) runs bounded at 12s in the
                     // background; when it lands, postSuccessful re-posts with
                     // the enriched response and the page upgrades in place.
-                    // On Raj's dead-TMDB network the first render used to
-                    // wait out two 45s TMDB calls before anything showed —
+                    // On Raj's dead-provider network the first render used to
+                    // wait out two 45s provider calls before anything showed —
                     // that WAS "tap takes too much time to show".
                     val loadResponse = ioWork {
                         applyMeta(data.value, currentMeta, currentSync).first
                     }
-                    viewModelScope.launch(Dispatchers.IO) {
-                        val enriched = withTimeoutOrNull(12_000L) {
-                            runCatching { enrichKdesaFromTmdb(data.value) }.getOrNull()
-                        }
-                        if (enriched != null && currentResponse?.url == validUrl) {
-                            val enrichedResponse = ioWork {
-                                applyMeta(enriched, currentMeta, currentSync).first
-                            }
-                            val enrichedId = enrichedResponse.getId()
-                            setKey(
-                                DOWNLOAD_HEADER_CACHE,
-                                enrichedId.toString(),
-                                DownloadObjects.DownloadHeaderCached(
-                                    apiName = apiName,
-                                    url = validUrl,
-                                    type = enrichedResponse.type,
-                                    name = enrichedResponse.name,
-                                    poster = enrichedResponse.posterUrl,
-                                    id = enrichedId,
-                                    cacheTime = System.currentTimeMillis(),
-                                )
-                            )
-                            // V75: post the TRAILERS too. The first pass ran
-                            // loadTrailers on the un-enriched response (no
-                            // trailers — the provider never sends any), so
-                            // the Trailer pill never appeared and the button
-                            // only showed after a reopen. The enriched
-                            // response carries the YouTube trailer TMDB
-                            // found; posting it now makes the pill appear
-                            // in place when enrichment lands.
-                            if (enrichedResponse.trailers.isNotEmpty()) {
-                                loadTrailers(enrichedResponse)
-                            }
-                            postSuccessful(
-                                loadResponse = enrichedResponse,
-                                mainId = enrichedId,
-                                updateEpisodes = false,
-                                updateFillers = false,
-                                apiRepository = repo
-                            )
-                        }
-                    }
+                    // V78: provider enrichment is removed; provider metadata is used as delivered.
                     if (!isActive) return@ioSafe
                     val mainId = loadResponse.getId()
 

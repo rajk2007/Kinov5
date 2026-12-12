@@ -7,7 +7,6 @@ import androidx.lifecycle.viewModelScope
 import com.lagradost.cloudstream3.APIHolder
 import com.lagradost.cloudstream3.CloudStreamApp
 import com.lagradost.cloudstream3.TvType
-import com.lagradost.cloudstream3.api.TMDBApi
 import com.lagradost.cloudstream3.mvvm.Resource
 import com.lagradost.cloudstream3.ui.APIRepository
 import kotlinx.coroutines.Dispatchers
@@ -44,7 +43,6 @@ fun isCncVerseApi(api: com.lagradost.cloudstream3.MainAPI): Boolean =
         api.mainUrl.contains("cncverse", ignoreCase = true) ||
         api.name.contains("CNC Verse", ignoreCase = true)
 
-/** V63: normalized title key for matching a provider row to a TMDB result. */
 fun searchTitleKey(title: String): String =
     title.lowercase()
         .replace(Regex("[^\\p{L}\\p{Nd}\\s]"), " ")
@@ -143,15 +141,23 @@ class KinoSearchViewModel : ViewModel() {
 
     private fun loadRecentSearches(): List<String> = preferences?.getStringSet("recent_searches", emptySet())?.toList()?.sorted() ?: emptyList()
 
+    // V78: trending is provider-driven now — HDHub4u's own Trending category.
     private suspend fun loadTrending() {
         runCatching {
-            TMDBApi.create().getPopular(TMDBApi.API_KEY).results.take(10).map { movie ->
-                KinoSearchResult(movie.displayTitle(), movie.providerUrl ?: "", movie.providerApiName ?: "TMDB",
-                    movie.poster_path?.let { "https://image.tmdb.org/t/p/w500$it" },
-                    if (movie.media_type.equals("tv", true)) TvType.TvSeries else TvType.Movie,
-                    movie.release_date?.take(4) ?: movie.first_air_date?.take(4), null)
+            val api = APIHolder.apis.firstOrNull { it.hasMainPage && it.name.contains("hdhub4u", true) }
+                ?: return
+            val resource = withTimeoutOrNull(12_000L) {
+                APIRepository(api).getMainPage(1)
             }
-        }.onSuccess { _trending.value = it }
+            (resource as? Resource.Success)?.value.orEmpty()
+                .filterNotNull()
+                .flatMap { response -> response.items }
+                .firstOrNull { category -> category.name.contains("trending", true) && category.list.isNotEmpty() }
+                ?.list?.take(10)?.map { response ->
+                    KinoSearchResult(response.name, response.url, response.apiName.ifBlank { api.name },
+                        response.posterUrl, response.type, null, response.quality?.name)
+                }
+        }.onSuccess { list -> _trending.value = list.orEmpty() }
     }
 
     private suspend fun searchProviders(searchQuery: String) {
@@ -179,18 +185,8 @@ class KinoSearchViewModel : ViewModel() {
         }
         Log.d("SEARCH_DEBUG", "Search providers: ${providers.map { it.name }}")
         val masterList = mutableListOf<KinoSearchResult>()
-        // V63: the plugin types EVERY search result "Anime" (all four
-        // providers build them with newAnimeSearchResponse — verified from
-        // the plugin's dex — and the search URLs carry no type). Recover the
-        // real types from ONE TMDB multi-search that runs BESIDE the
-        // provider calls: movie -> Movie, tv + Animation genre + Japanese
-        // original language -> Anime, other tv -> TvSeries. Rows re-emit
-        // with the fixed types as soon as the call lands; unmatched rows
-        // keep the provider's type. No extra latency, no per-row lookups.
-        val tmdbTypes = java.util.concurrent.ConcurrentHashMap<String, TvType>()
-        fun rowsWithTypes(snapshot: List<KinoSearchResult>) = snapshot.map { row ->
-            tmdbTypes[searchTitleKey(row.name)]?.let { type -> row.copy(type = type) } ?: row
-        }
+        // V78: provider rows carry the type supplied by the provider.
+        fun rowsWithTypes(snapshot: List<KinoSearchResult>) = snapshot
         try {
             // V72: 20s backstop around the whole fan-out. Each provider
             // call is bounded (8s, unchanged) and the typing call is now
@@ -202,29 +198,6 @@ class KinoSearchViewModel : ViewModel() {
             // whenever they land.
             withTimeoutOrNull(20_000L) {
                 coroutineScope {
-                    launch(Dispatchers.IO) {
-                        // V72: bounded typing call — a stalled TMDB no
-                        // longer pins the whole search; rows just keep the
-                        // provider's type until (if ever) it lands.
-                        val search = withTimeoutOrNull(12_000L) {
-                            runCatching { TMDBApi.create().searchMulti(apiKey = TMDBApi.API_KEY, query = searchQuery) }.getOrNull()
-                        }
-                        if (search != null) {
-                            search.results.forEach { movie ->
-                                val type = when {
-                                    movie.media_type.equals("movie", true) -> TvType.Movie
-                                    movie.media_type.equals("tv", true) &&
-                                        movie.genre_ids?.contains(16) == true &&
-                                        movie.original_language.equals("ja", true) -> TvType.Anime
-                                    movie.media_type.equals("tv", true) -> TvType.TvSeries
-                                    else -> null
-                                }
-                                if (type != null) tmdbTypes[searchTitleKey(movie.displayTitle())] = type
-                            }
-                            val snapshot = mutex.withLock { masterList.toList() }
-                            _results.value = sortKinoSearchResults(rowsWithTypes(snapshot), searchQuery)
-                        }
-                    }
                     providers.map { api ->
                         launch(Dispatchers.IO) {
                             val providerResults = searchFromProvider(api, searchQuery)

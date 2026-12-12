@@ -27,10 +27,27 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.viewModelScope
 import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.background
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -94,6 +111,8 @@ import com.lagradost.cloudstream3.ui.setRecycledViewPool
 import com.lagradost.cloudstream3.ui.settings.SettingsGeneral.Companion.pickDownloadPath
 import com.lagradost.cloudstream3.ui.settings.utils.getChooseFolderLauncher
 import com.lagradost.cloudstream3.syncproviders.AccountManager.Companion.secondsToReadable
+import com.lagradost.cloudstream3.utils.DataStore.getKey
+import com.lagradost.cloudstream3.utils.DataStore.setKey
 import com.lagradost.cloudstream3.utils.AppContextUtils.getNameFull
 import com.lagradost.cloudstream3.utils.AppContextUtils.isCastApiAvailable
 import com.lagradost.cloudstream3.utils.AppContextUtils.loadCache
@@ -141,6 +160,56 @@ import kotlinx.coroutines.withContext
 import java.net.URLEncoder
 import java.util.concurrent.ConcurrentLinkedDeque
 import kotlin.math.roundToInt
+
+/** V78: a locally stored rating: 0-5 stars + optional written review. */
+data class KinoTitleRating(val stars: Int = 0, val review: String = "")
+
+@Composable
+fun KinoRatingBoxContent(
+    stars: Int,
+    review: String,
+    savedFlash: Boolean,
+    onStars: (Int) -> Unit,
+    onReview: (String) -> Unit,
+    onSave: () -> Unit
+) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 16.dp)) {
+        Text("Your Rating", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(10.dp))
+        Row(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(6.dp)) {
+            repeat(5) { index ->
+                Icon(
+                    Icons.Filled.Star,
+                    contentDescription = "${index + 1} stars",
+                    tint = if (index < stars) Color(0xFFFFC53D) else Color(0xFF4A4A52),
+                    modifier = Modifier.size(34.dp).clickable { onStars(index + 1) }
+                )
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+        OutlinedTextField(
+            value = review,
+            onValueChange = onReview,
+            placeholder = { Text("Write something…", color = Color(0xFF7A7A85)) },
+            modifier = Modifier.fillMaxWidth(),
+            minLines = 3,
+            textStyle = androidx.compose.ui.text.TextStyle(color = Color.White, fontSize = 14.sp)
+        )
+        Spacer(Modifier.height(10.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Button(
+                onClick = onSave,
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE50914)),
+                shape = RoundedCornerShape(10.dp)
+            ) { Text("Save", color = Color.White, fontWeight = FontWeight.Bold) }
+            if (savedFlash) {
+                Spacer(Modifier.width(10.dp))
+                Text("Saved", color = Color(0xFF7ED957), fontSize = 13.sp)
+            }
+        }
+        Text("Ratings stay on this device", color = Color(0xFF6B6B74), fontSize = 11.sp, modifier = Modifier.padding(top = 8.dp))
+    }
+}
 
 /**
  * V61: CNC Verse's tags are the site's category paths — "Sci-Fi
@@ -336,6 +405,16 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
     // movie's mirror rows are Hindi audio). Resolved best-effort below.
     private val tmdbOriginalLanguage = androidx.compose.runtime.mutableStateOf<String?>(null)
 
+    /** V78: local 0-5 star rating and review, stored per provider URL. */
+    private val kinoRatingBox by lazy {
+        val composeContext = requireContext()
+        androidx.compose.ui.platform.ComposeView(composeContext).apply {
+            setViewCompositionStrategy(
+                androidx.compose.ui.platform.ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed
+            )
+        }
+    }
+
     private fun showDownloadBottomSheet(
         ep: ResultEpisode,
         downloadEpisodes: List<ResultEpisode> = listOf(ep),
@@ -362,21 +441,7 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
             Toast.makeText(activityContext, "Media details are still loading", Toast.LENGTH_SHORT).show()
             return
         }
-        // V53: best-effort TMDB lookup of the title's ORIGINAL language, so
-        // the download sheet can label "Original" audio rows with the real
-        // language. A miss (no match / offline) just keeps "Original".
-        if (tmdbOriginalLanguage.value == null) {
-            lifecycleScope.launch(Dispatchers.IO) {
-                runCatching {
-                    val match = com.lagradost.cloudstream3.api.TMDBApi.create()
-                        .searchMulti(com.lagradost.cloudstream3.api.TMDBApi.API_KEY, loadedResponse.name)
-                        .results.firstOrNull { it.media_type == "movie" || it.media_type == "tv" }
-                    val lang = match?.original_language
-                        ?.let { com.lagradost.cloudstream3.utils.SubtitleHelper.fromTagToEnglishLanguageName(it) }
-                    if (!lang.isNullOrBlank()) tmdbOriginalLanguage.value = lang
-                }
-            }
-        }
+        // V78: the external original-language lookup is gone; "Original" stays as-is.
         fun renderLinks(links: List<ExtractorLink>) {
             val selectedLang = links.firstOrNull()?.languageKey(tmdbOriginalLanguage.value).orEmpty()
             val downloadedHeights = if (downloadEpisodes.size == 1) {
@@ -1870,25 +1935,33 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
                     // V35: the season chips replace the legacy season pill
                     resultSeasonButton.isVisible = false
                     resultNextAiringHolder.isGone = d.nextAiringEpisode == null && d.nextAiringDate == null
-                    resultMltSection.isVisible = isMovie &&
-                        !viewModel.recommendations.value.isNullOrEmpty()
+                    // V78: More Like This is GONE — replaced by the local rating box.
+                    resultMltSection.isVisible = false
                     if (!isMovie && resultTabs.tabCount == 0) {
                         resultTabs.addTab(resultTabs.newTab().setText("Episodes"))
-                        resultTabs.addTab(resultTabs.newTab().setText("More Like This"))
+                        resultTabs.addTab(resultTabs.newTab().setText("Your Rating"))
                         resultTabs.addOnTabSelectedListener(object : TabLayout.OnTabSelectedListener {
                             override fun onTabSelected(tab: TabLayout.Tab) {
-                                val showMlt = tab.position == 1
-                                resultEpisodeContent.isVisible = !showMlt
+                                val showRating = tab.position == 1
+                                resultEpisodeContent.isVisible = !showRating
                                 // V33: the season pills belong to the Episodes tab
                                 resultSeasonChipsScroll.isVisible =
-                                    !showMlt && resultSeasonChips.childCount > 1
-                                resultMltSection.isVisible = showMlt &&
-                                    !viewModel.recommendations.value.isNullOrEmpty()
+                                    !showRating && resultSeasonChips.childCount > 1
+                                kinoRatingBox.isVisible = showRating
+                                resultMltSection.isVisible = false
                             }
                             override fun onTabUnselected(tab: TabLayout.Tab) = Unit
                             override fun onTabReselected(tab: TabLayout.Tab) = Unit
                         })
                     }
+
+                    // V78: add the rating box where the old MLT list lived.
+                    if (kinoRatingBox.parent == null) {
+                        (resultMltSection.parent as? ViewGroup)?.addView(kinoRatingBox)
+                        kinoRatingBox.isVisible = resultTabs.selectedTabPosition == 1
+                    }
+
+                    bindKinoRatingBox(d.url)
 
                     // V33: the age rating pill is not part of the new design, hide it when there is nothing to show
                     resultMetaContentRating.isGone = true
@@ -2064,8 +2137,7 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
             setRecommendations(recommendations, null)
             resultBinding?.apply {
                 val isMovie = viewModel.getCurrentResponse()?.isMovie() == true
-                resultMltSection.isVisible = !recommendations.isNullOrEmpty() &&
-                    (isMovie || resultTabs.selectedTabPosition == 1)
+                resultMltSection.isVisible = false
                 if (resultMltList.adapter == null) {
                     resultMltList.layoutManager =
                         LinearLayoutManager(context, LinearLayoutManager.HORIZONTAL, false)
@@ -2408,4 +2480,34 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
                 recommendationBinding?.resultRecommendationsFilterButton?.isVisible = false
             }
     }
+
+    // V78: bind the local rating box to the current provider URL.
+    private fun bindKinoRatingBox(url: String?) {
+        if (url.isNullOrBlank()) return
+        val composeContext = requireContext()
+        val saved = composeContext.getKey<KinoTitleRating>("kino_ratings", url)
+        kinoRatingBox.setContent {
+            var stars by androidx.compose.runtime.remember(url) {
+                androidx.compose.runtime.mutableStateOf(saved?.stars ?: 0)
+            }
+            var review by androidx.compose.runtime.remember(url) {
+                androidx.compose.runtime.mutableStateOf(saved?.review ?: "")
+            }
+            var savedFlash by androidx.compose.runtime.remember(url) {
+                androidx.compose.runtime.mutableStateOf(false)
+            }
+            KinoRatingBoxContent(
+                stars = stars,
+                review = review,
+                savedFlash = savedFlash,
+                onStars = { stars = it; savedFlash = false },
+                onReview = { review = it; savedFlash = false },
+                onSave = {
+                    composeContext.setKey("kino_ratings", url, KinoTitleRating(stars, review))
+                    savedFlash = true
+                }
+            )
+        }
+    }
+
 }
