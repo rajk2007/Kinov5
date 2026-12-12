@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -103,7 +104,15 @@ class KinoHomeViewModel : ViewModel() {
             return@launch
         }
         try {
-            val (rows, heroItems) = fetchHomeData()
+            // V72: 90s backstop on the whole fetch. With the 45s client
+            // call cap every leaf call terminates on its own, so this only
+            // fires on a non-HTTP hang — and it converts "Curating your
+            // home forever" into the honest error + retry path below.
+            // Generous by design: nothing still working gets cancelled
+            // (that was V70's sin — 10s per section killed slow-but-
+            // working calls and left the home empty).
+            val (rows, heroItems) = withTimeoutOrNull(90_000L) { fetchHomeData() }
+                ?: throw IllegalStateException("Home is taking too long — your connection may be too slow")
             if (rows.isEmpty()) throw IllegalStateException("No home content available")
             _homeRows.value = rows
             _heroBannerItems.value = heroItems
@@ -124,7 +133,10 @@ class KinoHomeViewModel : ViewModel() {
 
     private suspend fun refreshDataInBackground() {
         try {
-            val (rows, heroItems) = fetchHomeData()
+            // V72: same 90s backstop — a background job must never linger
+            // forever either; on timeout it just stays silent.
+            val (rows, heroItems) = withTimeoutOrNull(90_000L) { fetchHomeData() }
+                ?: return
             if (rows.isNotEmpty()) {
                 cachedRows = rows
                 cachedHeroItems = heroItems
@@ -209,16 +221,25 @@ class KinoHomeViewModel : ViewModel() {
     }
 
     /** TMDB recommendations for a title the user watched. */
-    private suspend fun recommendationsFor(title: String): List<MovieResult> {
+    // V72: 20s bound — these two sequential TMDB calls run AFTER all 24
+    // sections resolve; without a bound a dead TMDB added up to 90s more
+    // of waiting for rows that would be empty anyway. On timeout the
+    // recommendation rows are simply skipped (graceful — they were already
+    // runCatching-to-empty). The inner `return` statements are legal
+    // non-local returns: withTimeoutOrNull is inline.
+    private suspend fun recommendationsFor(title: String): List<MovieResult> = withTimeoutOrNull(20_000L) {
         val match = api.searchMulti(TMDBApi.API_KEY, title).results
             .firstOrNull { it.media_type == "movie" || it.media_type == "tv" }
-            ?: return emptyList()
-        return api.getRecommendations(
-            match.media_type!!,
-            match.id,
-            TMDBApi.API_KEY
-        ).results.visualsOnly()
-    }
+        if (match == null) {
+            emptyList()
+        } else {
+            api.getRecommendations(
+                match.media_type!!,
+                match.id,
+                TMDBApi.API_KEY
+            ).results.visualsOnly()
+        }
+    } ?: emptyList()
 
     /** Round-robin merge so multi-language/multi-type rows stay varied. */
     private fun <T> interleave(vararg lists: List<T>): List<T> {

@@ -1,5 +1,6 @@
 package com.lagradost.cloudstream3.api
 
+import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
 import retrofit2.Retrofit
 import retrofit2.converter.gson.GsonConverterFactory
@@ -92,7 +93,24 @@ interface TMDBApi {
         const val API_KEY = "cf5a2b948bb3cbe03332dc70594b4ba7"
 
         fun create(): TMDBApi {
+            // V72: two client-level fixes for the "home never loads" hang.
+            // (1) OkHttp's default dispatcher allows only 5 requests per
+            // host — the home's ~24 TMDB section calls queued 5-at-a-time,
+            // so a stalled TMDB meant minutes of queued connection attempts
+            // before the first failure. maxRequestsPerHost=32 lets all
+            // sections fire at once: the home's wall time becomes the
+            // slowest single call. (2) callTimeout(45s) caps the WHOLE
+            // call (connect + read) — a connection that connects but
+            // trickles forever can no longer keep the coroutine graph
+            // alive indefinitely. Healthy calls finish in 1–3s and never
+            // see either bound; only dead calls hit 45s.
+            val dispatcher = Dispatcher().apply {
+                maxRequests = 64
+                maxRequestsPerHost = 32
+            }
             val client = OkHttpClient.Builder()
+                .dispatcher(dispatcher)
+                .callTimeout(45, TimeUnit.SECONDS)
                 .connectTimeout(30, TimeUnit.SECONDS)
                 .readTimeout(30, TimeUnit.SECONDS)
                 .writeTimeout(30, TimeUnit.SECONDS)

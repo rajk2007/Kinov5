@@ -14,6 +14,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -109,8 +110,21 @@ class KinoSearchViewModel : ViewModel() {
         _recentSearches.value = loadRecentSearches()
         viewModelScope.launch(Dispatchers.IO) { loadTrending() }
         viewModelScope.launch {
-            query.collect { value ->
-                if (value.trim().length >= 2) searchProviders(value.trim()) else _results.value = emptyList()
+            // V72: collectLatest + 400ms debounce — every keystroke used
+            // to fire a full multi-provider fan-out, so typing one word
+            // flooded the network with five overlapping fan-outs (on a
+            // slow link that IS "search takes too much time").
+            // collectLatest cancels the previous block (and its running
+            // fan-out) when a new keystroke lands; only the settled
+            // query actually searches.
+            query.collectLatest { value ->
+                val trimmed = value.trim()
+                if (trimmed.length < 2) {
+                    _results.value = emptyList()
+                    return@collectLatest
+                }
+                kotlinx.coroutines.delay(400)
+                searchProviders(trimmed)
             }
         }
     }
@@ -172,40 +186,57 @@ class KinoSearchViewModel : ViewModel() {
             tmdbTypes[searchTitleKey(row.name)]?.let { type -> row.copy(type = type) } ?: row
         }
         try {
-            coroutineScope {
-                launch(Dispatchers.IO) {
-                    runCatching {
-                        TMDBApi.create().searchMulti(apiKey = TMDBApi.API_KEY, query = searchQuery)
-                    }.onSuccess { search ->
-                        search.results.forEach { movie ->
-                            val type = when {
-                                movie.media_type.equals("movie", true) -> TvType.Movie
-                                movie.media_type.equals("tv", true) &&
-                                    movie.genre_ids?.contains(16) == true &&
-                                    movie.original_language.equals("ja", true) -> TvType.Anime
-                                movie.media_type.equals("tv", true) -> TvType.TvSeries
-                                else -> null
-                            }
-                            if (type != null) tmdbTypes[searchTitleKey(movie.displayTitle())] = type
-                        }
-                        val snapshot = mutex.withLock { masterList.toList() }
-                        _results.value = sortKinoSearchResults(rowsWithTypes(snapshot), searchQuery)
-                    }
-                }
-                providers.map { api ->
+            // V72: 20s backstop around the whole fan-out. Each provider
+            // call is bounded (8s, unchanged) and the typing call is now
+            // bounded (12s below), but a coroutine that swallows its
+            // cancellation would leave join() waiting forever and the
+            // spinner spinning forever — the backstop GUARANTEES the
+            // finally block runs no matter what. Straggler providers may
+            // still emit their rows late; those emissions are welcome
+            // whenever they land.
+            withTimeoutOrNull(20_000L) {
+                coroutineScope {
                     launch(Dispatchers.IO) {
-                        val providerResults = searchFromProvider(api, searchQuery)
-                        if (providerResults.isNotEmpty()) mutex.withLock {
-                            masterList.addAll(providerResults)
-                            _results.value = sortKinoSearchResults(rowsWithTypes(masterList), searchQuery)
+                        // V72: bounded typing call — a stalled TMDB no
+                        // longer pins the whole search; rows just keep the
+                        // provider's type until (if ever) it lands.
+                        val search = withTimeoutOrNull(12_000L) {
+                            runCatching { TMDBApi.create().searchMulti(apiKey = TMDBApi.API_KEY, query = searchQuery) }.getOrNull()
+                        }
+                        if (search != null) {
+                            search.results.forEach { movie ->
+                                val type = when {
+                                    movie.media_type.equals("movie", true) -> TvType.Movie
+                                    movie.media_type.equals("tv", true) &&
+                                        movie.genre_ids?.contains(16) == true &&
+                                        movie.original_language.equals("ja", true) -> TvType.Anime
+                                    movie.media_type.equals("tv", true) -> TvType.TvSeries
+                                    else -> null
+                                }
+                                if (type != null) tmdbTypes[searchTitleKey(movie.displayTitle())] = type
+                            }
+                            val snapshot = mutex.withLock { masterList.toList() }
+                            _results.value = sortKinoSearchResults(rowsWithTypes(snapshot), searchQuery)
                         }
                     }
-                }.forEach { it.join() }
+                    providers.map { api ->
+                        launch(Dispatchers.IO) {
+                            val providerResults = searchFromProvider(api, searchQuery)
+                            if (providerResults.isNotEmpty()) mutex.withLock {
+                                masterList.addAll(providerResults)
+                                _results.value = sortKinoSearchResults(rowsWithTypes(masterList), searchQuery)
+                            }
+                        }
+                    }.forEach { it.join() }
+                }
             }
         } finally {
+            // V72: clear the spinner FIRST — if this finally runs during
+            // cancellation, the mutex below can throw before reaching the
+            // old clear line and leave isLoading stuck true.
+            _isLoading.value = false
             val snapshot = mutex.withLock { masterList.toList() }
             _results.value = sortKinoSearchResults(rowsWithTypes(snapshot), searchQuery)
-            _isLoading.value = false
         }
     }
 
