@@ -8,6 +8,9 @@ import androidx.lifecycle.viewModelScope
 import com.lagradost.cloudstream3.CloudStreamApp
 import com.lagradost.cloudstream3.api.MovieResult
 import com.lagradost.cloudstream3.api.TMDBApi
+import com.lagradost.cloudstream3.APIHolder
+import com.lagradost.cloudstream3.mvvm.Resource
+import com.lagradost.cloudstream3.ui.APIRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
@@ -25,7 +28,8 @@ import java.util.Locale
 enum class HomeSectionType {
     TRENDING_NOW, LATEST_RELEASES, TOP10_TODAY, KINO_RECOMMENDS, GENRE_PICKS,
     ANIME_SPOTLIGHT, BINGE_SERIES, HIDDEN_GEMS, MINDBENDING, K_DRAMA,
-    INDIAN, SOUTH_INDIAN, BENGALI, CRIME_MYSTERY, ACTION, BECAUSE_YOU_WATCHED
+    INDIAN, SOUTH_INDIAN, BENGALI, CRIME_MYSTERY, ACTION, BECAUSE_YOU_WATCHED,
+    PROVIDER_ROW
 }
 
 data class HomeRow(
@@ -241,6 +245,76 @@ class KinoHomeViewModel : ViewModel() {
         }
     } ?: emptyList()
 
+    /**
+     * V73: provider rows straight from HDHub4u and AniPm — the two
+     * providers Raj actually uses, whose network path WORKS on his phone
+     * (search and playback already run through it). TMDB is stalled from
+     * his ISP (the key itself is fine — verified HTTP 200 elsewhere), so
+     * the home needs rows that ride the provider network path instead.
+     *
+     * getMainPage(1) asks page 1 of EVERY mainPage category the provider
+     * declares; each response's items hold the category's HomePageList.
+     * Keep the meaty categories (>= 5 titles) and cap every row at 20
+     * posters. Calls go through APIRepository.getMainPage, which applies
+     * the provider's own timeouts; an 18s withTimeoutOrNull backstop
+     * guards the whole provider fetch so a dead provider can never stall
+     * the home either. A 0s wait for plugins still loading lets first-
+     * launch homes see provider rows too.
+     */
+    private suspend fun fetchProviderRows(): List<HomeRow> {
+        var apis = APIHolder.apis.filter { api ->
+            api.hasMainPage && (
+                api.name.contains("hdhub4u", true) || api.name.contains("anipm", true) ||
+                    api::class.java.simpleName.lowercase().contains("hdhub4u") ||
+                    api::class.java.simpleName.lowercase().contains("anipm")
+                )
+        }
+        if (apis.isEmpty()) {
+            // plugins may still be loading in the first seconds after launch
+            kotlinx.coroutines.delay(1_500)
+            apis = APIHolder.apis.filter { api ->
+                api.hasMainPage && (
+                    api.name.contains("hdhub4u", true) || api.name.contains("anipm", true) ||
+                        api::class.java.simpleName.lowercase().contains("hdhub4u") ||
+                        api::class.java.simpleName.lowercase().contains("anipm")
+                    )
+            }
+        }
+        if (apis.isEmpty()) return emptyList()
+        return withTimeoutOrNull(18_000L) {
+            coroutineScope {
+                apis.map { api ->
+                    async(Dispatchers.IO) {
+                        runCatching {
+                            val repo = APIRepository(api)
+                            val resource = repo.getMainPage(1)
+                            (resource as? Resource.Success)?.value.orEmpty()
+                        }.getOrDefault(emptyList())
+                            .filterNotNull()
+                            .flatMap { response -> response.items }
+                            .mapNotNull { category ->
+                                if (category.list.size < 5) return@mapNotNull null
+                                val items = category.list.take(20).map { response ->
+                                    MovieResult(
+                                        id = response.url.hashCode(),
+                                        title = response.name,
+                                        poster_path = response.posterUrl,
+                                        providerUrl = response.url,
+                                        providerApiName = response.apiName.ifBlank { api.name }
+                                    )
+                                }
+                                HomeRow(
+                                    title = "${api.name} · ${category.name}",
+                                    items = items,
+                                    sectionType = HomeSectionType.PROVIDER_ROW
+                                )
+                            }
+                    }
+                }.flatMap { it.await() }
+            }
+        } ?: emptyList()
+    }
+
     /** Round-robin merge so multi-language/multi-type rows stay varied. */
     private fun <T> interleave(vararg lists: List<T>): List<T> {
         val merged = ArrayList<T>()
@@ -257,6 +331,11 @@ class KinoHomeViewModel : ViewModel() {
 
     private suspend fun fetchHomeData(): Pair<List<HomeRow>, List<HeroBannerItem>> = coroutineScope {
         // every section is independent — one failure must not break the feed
+        // V73: the provider rows ride their own network path (HDHub4u /
+        // AniPm — reachable from Raj's network); they render even when
+        // every TMDB section below is stalled. 18s internal backstop, so
+        // a dead provider never holds the home either.
+        val providerRowsDeferred = async { runCatching { fetchProviderRows() }.getOrDefault(emptyList()) }
         val heroDeferred = async { runCatching { trendingAllDay() }.getOrDefault(emptyList()) }
         // V48: Indian cinema gets equal billing — the hero alternates a
         // global trending title with an Indian one (Hindi, Tamil, Telugu).
@@ -364,6 +443,16 @@ class KinoHomeViewModel : ViewModel() {
             if (becauseItems.isNotEmpty()) {
                 add(HomeRow("Because You Watched $secondWatchedName", becauseItems, HomeSectionType.BECAUSE_YOU_WATCHED, true))
             }
+            // V73: provider rows go LAST — TMDB's curated sections stay the
+            // face of the home when TMDB answers; the provider rows are the
+            // floor that keeps the home real when it does not. They also make
+            // rows non-empty on a TMDB outage, so the "No home content
+            // available" error only fires when BOTH TMDB and the providers
+            // are dead. The add happens INSIDE buildList (add is the
+            // builder's own method); the await is safe here because
+            // fetchHomeData is a coroutineScope — every child must finish
+            // before the block returns anyway.
+            providerRowsDeferred.await().let { if (it.isNotEmpty()) addAll(it) }
         }
         rows to prepareHeroBanner(heroItems)
     }

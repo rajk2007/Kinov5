@@ -63,6 +63,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil3.compose.AsyncImage
+import coil3.network.NetworkHeaders
+import coil3.network.httpHeaders
 import coil3.request.ImageRequest
 import coil3.request.crossfade
 import com.lagradost.cloudstream3.api.MovieResult
@@ -471,8 +473,31 @@ private fun MovieCard(movie: MovieResult, onClick: (MovieResult) -> Unit, modifi
         onClick(movie)
     }) {
         Box {
+            // V73: provider posters (HDHub4u / ani.pm) are hotlink-
+            // protected — without a Referer they fail and the card falls
+            // to the KinoSurface background. Same treatment as the V69
+            // search screen: the poster's own origin as Referer plus a
+            // browser UA. Only provider items get the headers; TMDB
+            // image CDN needs none.
+            val posterModel = if (movie.providerUrl != null) {
+                ImageRequest.Builder(LocalContext.current)
+                    .data(movie.poster_path)
+                    .httpHeaders(
+                        NetworkHeaders.Builder().also { headers ->
+                            runCatching {
+                                val host = java.net.URI(movie.poster_path ?: "").host
+                                if (!host.isNullOrBlank()) headers["Referer"] = "https://$host/"
+                            }
+                            headers["User-Agent"] = "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+                        }.build()
+                    )
+                    .crossfade(150)
+                    .build()
+            } else {
+                ImageRequest.Builder(LocalContext.current).data(movie.poster_path).crossfade(150).build()
+            }
             AsyncImage(
-                model = ImageRequest.Builder(LocalContext.current).data(movie.poster_path).crossfade(150).build(),
+                model = posterModel,
                 contentDescription = movie.displayTitle(),
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxWidth().height(164.dp).clip(RoundedCornerShape(10.dp)).background(KinoSurface)
