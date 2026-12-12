@@ -126,7 +126,12 @@ class KinoHomeViewModel : ViewModel() {
         // background; the on-screen home only changes when a fresh
         // fetch lands (Raj: "it's not that all the rows or movies gonna
         // change at once").
-        val diskSnapshot = if (cachedRows == null) loadHomeSnapshot() else null
+        // V79: the disk snapshot is read on EVERY load — the old code only
+        // read it when the in-memory cache was empty, so a warm process
+        // whose memory cache had aged past 30 minutes took the full-fetch
+        // path and showed "Curating your home" on reopen even though a
+        // perfectly good snapshot sat on disk. Disk is cheap to read.
+        val diskSnapshot = loadHomeSnapshot()
         if (cachedRows == null && diskSnapshot?.rows?.isNotEmpty() == true) {
             cachedRows = diskSnapshot.rows
             cachedHeroItems = diskSnapshot.hero
@@ -134,7 +139,7 @@ class KinoHomeViewModel : ViewModel() {
         }
         val cachedRowsSnapshot = cachedRows
         val cachedHeroSnapshot = cachedHeroItems
-        if (diskSnapshot != null) {
+        if (diskSnapshot != null && diskSnapshot.rows.isNotEmpty()) {
             // V78: a stored home is treated as the fresh cache: post it,
             // then refresh in the BACKGROUND. V77 posted the snapshot but
             // still fell through into the BLOCKING full fetch on every open
@@ -147,9 +152,11 @@ class KinoHomeViewModel : ViewModel() {
             viewModelScope.launch(Dispatchers.IO) { runCatching { KinoTapResolver.prefetchAll(diskSnapshot.hero.map { it.movie }) } }
             return@launch
         }
-        if (cachedRowsSnapshot != null &&
-            System.currentTimeMillis() - cacheTimestamp < CACHE_DURATION
-        ) {
+        // V79: a memory cache of ANY age posts instantly too — a stale
+        // home on screen beats the spinner; the refresh continues behind
+        // it either way. (The disk snapshot above already posted, so this
+        // arm now only fires when memory holds something disk did not.)
+        if (cachedRowsSnapshot != null) {
             Log.d("KINO_HOME", "Using cached home data (${cachedRowsSnapshot.size} rows)")
             _homeRows.value = cachedRowsSnapshot
             _heroBannerItems.value = cachedHeroSnapshot.orEmpty()
@@ -204,7 +211,11 @@ class KinoHomeViewModel : ViewModel() {
                 // first good post means the NEXT open is instant even if
                 // this session dies before the full fetch lands. The hero
                 // carried over (V76 keep-early rule) is what gets saved.
-                persistHomeSnapshot(earlyRows, earlyHeroItems)
+                // V79: an empty early hero is not persisted either — the
+                // previous snapshot's hero survives instead.
+                if (earlyHeroItems.isNotEmpty()) {
+                    persistHomeSnapshot(earlyRows, earlyHeroItems)
+                }
                 _networkState.value = NetworkState.Online
                 _heroBannerItems.value = earlyHeroItems
             } else if (!kinoProvidersReady()) {
@@ -253,7 +264,17 @@ class KinoHomeViewModel : ViewModel() {
             // V77: the full home (or the V76-kept early home when provider
             // delivered nothing) is saved to disk — the next app open
             // posts it instantly, offline included.
-            persistHomeSnapshot(_homeRows.value!!, _heroBannerItems.value)
+            // V79: the hero in the snapshot is guarded the SAME way the
+            // background refresh guards it — an empty hero list is never
+            // written (an empty-hero snapshot on disk was the reopen that
+            // came up banner-less, and a disk snapshot the app trusted
+            // less than it should have).
+            val keptHeroTail = if (_heroBannerItems.value.isNotEmpty()) _heroBannerItems.value
+            else cachedHeroItems.orEmpty()
+            _heroBannerItems.value = keptHeroTail
+            if (keptHeroTail.isNotEmpty()) {
+                persistHomeSnapshot(_homeRows.value!!, keptHeroTail)
+            }
             Log.d("KINO_HOME", "Loaded home feed (${rows.size} rows)")
             _networkState.value = NetworkState.Online
             // V46: warm the tap resolver so hero posters open instantly

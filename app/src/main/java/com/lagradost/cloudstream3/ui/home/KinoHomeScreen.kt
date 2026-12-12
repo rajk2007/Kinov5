@@ -259,12 +259,10 @@ private fun HeroBanner(
                     )
                 }
             }
-            // V77: the MovieBox look, per Raj's second screenshot — the
-            // title in large centered lettering near the banner's bottom,
-            // a centered outlined PLAY pill under it, and NOTHING else (no
-            // year/genre/rating chips, no frosted glass). A tap anywhere
-            // on the art still opens details; the pill reads as the
-            // action but shares the page's click.
+            // V79: the MovieBox look minus the pill — just the title in
+            // large centered lettering near the banner's bottom (Raj asked
+            // for the button gone). A tap anywhere on the art opens
+            // details, so the action needs no button.
             val current = items[pagerState.currentPage % items.size]
             Column(
                 modifier = Modifier
@@ -282,25 +280,6 @@ private fun HeroBanner(
                     maxLines = 2,
                     modifier = Modifier.padding(horizontal = 24.dp)
                 )
-                // The reference's outlined pill: thin white border, transparent
-                // fill, play triangle + label, generously rounded.
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(24.dp))
-                        .border(1.dp, Color.White.copy(alpha = 0.9f), RoundedCornerShape(24.dp))
-                        .clickable { onMovieClick(current.movie) }
-                        .padding(horizontal = 26.dp, vertical = 10.dp)
-                ) {
-                    Icon(Icons.Filled.PlayArrow, null, tint = Color.White, modifier = Modifier.size(20.dp))
-                    Text(
-                        "PLAY",
-                        color = Color.White,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
             }
         }
         // V53: the ONLY indicator, like the reference: dots centred directly

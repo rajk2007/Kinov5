@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- V79: an intentionally invisible ring — assigned as the PieFetchButton's
+     active AND idle outline so no circle draws behind the download icon. -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="ring"
+    android:innerRadiusRatio="2.5"
+    android:thickness="0dp"
+    android:useLevel="false">
+    <solid android:color="#00000000" />
+</shape>

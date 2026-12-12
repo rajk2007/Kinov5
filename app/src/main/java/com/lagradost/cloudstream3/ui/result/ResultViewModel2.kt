@@ -12,6 +12,7 @@ import androidx.lifecycle.MutableLiveData
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.lagradost.cloudstream3.APIHolder
+import com.lagradost.cloudstream3.api.TMDBApi
 import com.lagradost.cloudstream3.APIHolder.apis
 import com.lagradost.cloudstream3.APIHolder.getApiFromNameNull
 import com.lagradost.cloudstream3.APIHolder.unixTime
@@ -377,6 +378,101 @@ fun LoadResponse.getId(): Int {
     // this fixes an issue with outdated api as getLoadResponseIdFromUrl might be fucked
     return (if (this is ResultViewModel2.LoadResponseFromSearch) this.id else null)
         ?: getLoadResponseIdFromUrl(uniqueUrl, apiName)
+}
+
+/**
+ * V41: HDHub4u sends no cast and no trailers, and its loadResponse.url is a
+ * normal CloudStream HTTP url — there is no TMDB id embedded to parse. So we
+ * look the title up on TMDB by name + media type (derived from TvType), take
+ * the first matching result, and only then fetch cast + videos. This is what
+ * lights up the cast row (V33) and the trailer play button (V39).
+ */
+private fun tmdbMediaTypeFor(type: com.lagradost.cloudstream3.TvType?): String? = when (type) {
+    com.lagradost.cloudstream3.TvType.Movie,
+    com.lagradost.cloudstream3.TvType.AnimeMovie -> "movie"
+    com.lagradost.cloudstream3.TvType.TvSeries,
+    com.lagradost.cloudstream3.TvType.Anime,
+    com.lagradost.cloudstream3.TvType.OVA,
+    com.lagradost.cloudstream3.TvType.Cartoon,
+    com.lagradost.cloudstream3.TvType.Documentary,
+    com.lagradost.cloudstream3.TvType.AsianDrama,
+    com.lagradost.cloudstream3.TvType.Others -> "tv"
+    else -> null
+}
+
+suspend fun enrichKdesaFromTmdb(loadResponse: LoadResponse): LoadResponse {
+    // V62: no early return — the TMDB poster swap below must run on EVERY
+    // load, even when the cast and trailers are already filled.
+    val name = loadResponse.name.takeIf { it.isNotBlank() } ?: return loadResponse
+    val mediaType = tmdbMediaTypeFor(loadResponse.type) ?: return loadResponse
+    runCatching {
+        val api = TMDBApi.create()
+        // 1) search by name, then take the first result whose media_type matches
+        val search = api.searchMulti(apiKey = TMDBApi.API_KEY, query = name)
+        val match = search.results.firstOrNull { result ->
+            (result.media_type?.equals(mediaType, true) == true) &&
+                (result.id != null)
+        } ?: return@runCatching
+
+        // 2) one details call with append_to_response=credits,videos
+        val enrichment = api.getDetailsEnrichment(
+            type = mediaType,
+            id = match.id,
+            apiKey = TMDBApi.API_KEY
+        )
+
+        // V62: TMDB art replaces the provider's posters — HDHub4u's are
+        // low quality. Everything downstream reads from this response: the
+        // details page, the download header cache (the Library's
+        // Downloading / Downloaded / Continue Watching cards) and the
+        // download requests. Search is NOT touched — provider posters stay
+        // there so search stays fast.
+        enrichment.poster_path?.let { path ->
+            loadResponse.posterUrl = TMDBApi.IMAGE_BASE_URL + path
+        }
+        enrichment.backdrop_path?.let { path ->
+            // V62.1: w1280, not the poster's w500 — the details backdrop is
+            // full screen width and w500 looks blurry scaled up to it.
+            loadResponse.backgroundPosterUrl = TMDBApi.BACKDROP_BASE_URL + path
+        }
+
+        // V61: fill the cast from TMDB when there is none, AND when the
+        // provider's cast has no images — TMDB's image cast replaces the
+        // name-only list.
+        // V61.1: read actors ONCE into a local. LoadResponse.actors is a
+        // `var`, so the `||` short-circuit cannot smart-cast the second
+        // read of loadResponse.actors (it could be mutated concurrently) —
+        // that broke the V61 build. A local val is stable for smart-cast.
+        val currentActors = loadResponse.actors
+        if (currentActors.isNullOrEmpty() ||
+            currentActors.none { !it.actor.image.isNullOrBlank() }) {
+            val cast = enrichment.credits?.cast.orEmpty()
+                .filter { !it.name.isNullOrBlank() }
+                .take(20)
+                .mapNotNull { member ->
+                    com.lagradost.cloudstream3.ActorData(
+                        actor = com.lagradost.cloudstream3.Actor(
+                            name = member.name!!,
+                            image = member.profile_path?.let { TMDBApi.IMAGE_BASE_URL + it },
+                        ),
+                        roleString = member.character?.takeIf { it.isNotBlank() },
+                    )
+                }
+            if (cast.isNotEmpty()) loadResponse.actors = cast
+        }
+
+        if (loadResponse.trailers.isEmpty()) {
+            enrichment.videos?.results.orEmpty()
+                .filter { it.site.equals("YouTube", true) && it.type.equals("Trailer", true) && !it.key.isNullOrBlank() }
+                .take(2)
+                .forEach { video ->
+                    loadResponse.addTrailer(
+                        trailerUrl = "https://www.youtube.com/watch?v=${video.key}",
+                    )
+                }
+        }
+    }
+    return loadResponse
 }
 
 private fun getLoadResponseIdFromUrl(url: String, apiName: String): Int {
@@ -2832,7 +2928,54 @@ class ResultViewModel2 : ViewModel() {
                     val loadResponse = ioWork {
                         applyMeta(data.value, currentMeta, currentSync).first
                     }
-                    // V78: provider enrichment is removed; provider metadata is used as delivered.
+                    // V79: the TMDB enrichment is BACK — but ONLY for
+                    // HDHub4u. The enrichKdesaFromTmdb helper restores the
+                    // pre-V78 poster, cast, and trailer pass (Raj: "AniPm has its own" cast/trailers, so
+                    // its pages are left exactly as the provider sends
+                    // them). The block is the pre-V78 one: bounded at 12s,
+                    // running in the background so the page renders from
+                    // provider data first; when enrichment lands it re-posts
+                    // with the TMDB poster, cast, and trailer in place.
+                    if (api.name.contains("hdhub4u", true)) {
+                        viewModelScope.launch(Dispatchers.IO) {
+                            val enriched = withTimeoutOrNull(12_000L) {
+                                runCatching { enrichKdesaFromTmdb(data.value) }.getOrNull()
+                            }
+                            if (enriched != null && currentResponse?.url == validUrl) {
+                                val enrichedResponse = ioWork {
+                                    applyMeta(enriched, currentMeta, currentSync).first
+                                }
+                                val enrichedId = enrichedResponse.getId()
+                                setKey(
+                                    DOWNLOAD_HEADER_CACHE,
+                                    enrichedId.toString(),
+                                    DownloadObjects.DownloadHeaderCached(
+                                        apiName = apiName,
+                                        url = validUrl,
+                                        type = enrichedResponse.type,
+                                        name = enrichedResponse.name,
+                                        poster = enrichedResponse.posterUrl,
+                                        id = enrichedId,
+                                        cacheTime = System.currentTimeMillis(),
+                                    )
+                                )
+                                // V75: post the TRAILERS too — the enriched
+                                // response carries the YouTube trailer
+                                // TMDB found; posting it makes the pill
+                                // appear in place.
+                                if (enrichedResponse.trailers.isNotEmpty()) {
+                                    loadTrailers(enrichedResponse)
+                                }
+                                postSuccessful(
+                                    loadResponse = enrichedResponse,
+                                    mainId = enrichedId,
+                                    updateEpisodes = false,
+                                    updateFillers = false,
+                                    apiRepository = repo
+                                )
+                            }
+                        }
+                    }
                     if (!isActive) return@ioSafe
                     val mainId = loadResponse.getId()
 

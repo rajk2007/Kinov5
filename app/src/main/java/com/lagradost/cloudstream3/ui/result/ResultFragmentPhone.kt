@@ -161,56 +161,6 @@ import java.net.URLEncoder
 import java.util.concurrent.ConcurrentLinkedDeque
 import kotlin.math.roundToInt
 
-/** V78: a locally stored rating: 0-5 stars + optional written review. */
-data class KinoTitleRating(val stars: Int = 0, val review: String = "")
-
-@Composable
-fun KinoRatingBoxContent(
-    stars: Int,
-    review: String,
-    savedFlash: Boolean,
-    onStars: (Int) -> Unit,
-    onReview: (String) -> Unit,
-    onSave: () -> Unit
-) {
-    Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 16.dp)) {
-        Text("Your Rating", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-        Spacer(Modifier.height(10.dp))
-        Row(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(6.dp)) {
-            repeat(5) { index ->
-                Icon(
-                    Icons.Filled.Star,
-                    contentDescription = "${index + 1} stars",
-                    tint = if (index < stars) Color(0xFFFFC53D) else Color(0xFF4A4A52),
-                    modifier = Modifier.size(34.dp).clickable { onStars(index + 1) }
-                )
-            }
-        }
-        Spacer(Modifier.height(12.dp))
-        OutlinedTextField(
-            value = review,
-            onValueChange = onReview,
-            placeholder = { Text("Write something…", color = Color(0xFF7A7A85)) },
-            modifier = Modifier.fillMaxWidth(),
-            minLines = 3,
-            textStyle = androidx.compose.ui.text.TextStyle(color = Color.White, fontSize = 14.sp)
-        )
-        Spacer(Modifier.height(10.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Button(
-                onClick = onSave,
-                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE50914)),
-                shape = RoundedCornerShape(10.dp)
-            ) { Text("Save", color = Color.White, fontWeight = FontWeight.Bold) }
-            if (savedFlash) {
-                Spacer(Modifier.width(10.dp))
-                Text("Saved", color = Color(0xFF7ED957), fontSize = 13.sp)
-            }
-        }
-        Text("Ratings stay on this device", color = Color(0xFF6B6B74), fontSize = 11.sp, modifier = Modifier.padding(top = 8.dp))
-    }
-}
-
 /**
  * V61: CNC Verse's tags are the site's category paths — "Sci-Fi
  * Movies", "US Movies", "Action & Adventure Movies". Strip the
@@ -404,16 +354,6 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
     // audio rows in the download sheet with the REAL language (a Hindi
     // movie's mirror rows are Hindi audio). Resolved best-effort below.
     private val tmdbOriginalLanguage = androidx.compose.runtime.mutableStateOf<String?>(null)
-
-    /** V78: local 0-5 star rating and review, stored per provider URL. */
-    private val kinoRatingBox by lazy {
-        val composeContext = requireContext()
-        androidx.compose.ui.platform.ComposeView(composeContext).apply {
-            setViewCompositionStrategy(
-                androidx.compose.ui.platform.ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed
-            )
-        }
-    }
 
     private fun showDownloadBottomSheet(
         ep: ResultEpisode,
@@ -1935,33 +1875,28 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
                     // V35: the season chips replace the legacy season pill
                     resultSeasonButton.isVisible = false
                     resultNextAiringHolder.isGone = d.nextAiringEpisode == null && d.nextAiringDate == null
-                    // V78: More Like This is GONE — replaced by the local rating box.
-                    resultMltSection.isVisible = false
+                    // V79: More Like This is BACK (the V78 rating box is
+                    // gone). Movies show the section directly; series get
+                    // the Episodes / More Like This tabs back.
+                    resultMltSection.isVisible = isMovie &&
+                        !viewModel.recommendations.value.isNullOrEmpty()
                     if (!isMovie && resultTabs.tabCount == 0) {
                         resultTabs.addTab(resultTabs.newTab().setText("Episodes"))
-                        resultTabs.addTab(resultTabs.newTab().setText("Your Rating"))
+                        resultTabs.addTab(resultTabs.newTab().setText("More Like This"))
                         resultTabs.addOnTabSelectedListener(object : TabLayout.OnTabSelectedListener {
                             override fun onTabSelected(tab: TabLayout.Tab) {
-                                val showRating = tab.position == 1
-                                resultEpisodeContent.isVisible = !showRating
+                                val showMlt = tab.position == 1
+                                resultEpisodeContent.isVisible = !showMlt
                                 // V33: the season pills belong to the Episodes tab
                                 resultSeasonChipsScroll.isVisible =
-                                    !showRating && resultSeasonChips.childCount > 1
-                                kinoRatingBox.isVisible = showRating
-                                resultMltSection.isVisible = false
+                                    !showMlt && resultSeasonChips.childCount > 1
+                                resultMltSection.isVisible = showMlt &&
+                                    !viewModel.recommendations.value.isNullOrEmpty()
                             }
                             override fun onTabUnselected(tab: TabLayout.Tab) = Unit
                             override fun onTabReselected(tab: TabLayout.Tab) = Unit
                         })
                     }
-
-                    // V78: add the rating box where the old MLT list lived.
-                    if (kinoRatingBox.parent == null) {
-                        (resultMltSection.parent as? ViewGroup)?.addView(kinoRatingBox)
-                        kinoRatingBox.isVisible = resultTabs.selectedTabPosition == 1
-                    }
-
-                    bindKinoRatingBox(d.url)
 
                     // V33: the age rating pill is not part of the new design, hide it when there is nothing to show
                     resultMetaContentRating.isGone = true
@@ -2137,7 +2072,8 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
             setRecommendations(recommendations, null)
             resultBinding?.apply {
                 val isMovie = viewModel.getCurrentResponse()?.isMovie() == true
-                resultMltSection.isVisible = false
+                resultMltSection.isVisible = !recommendations.isNullOrEmpty() &&
+                    (isMovie || resultTabs.selectedTabPosition == 1)
                 if (resultMltList.adapter == null) {
                     resultMltList.layoutManager =
                         LinearLayoutManager(context, LinearLayoutManager.HORIZONTAL, false)
@@ -2481,33 +2417,5 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
             }
     }
 
-    // V78: bind the local rating box to the current provider URL.
-    private fun bindKinoRatingBox(url: String?) {
-        if (url.isNullOrBlank()) return
-        val composeContext = requireContext()
-        val saved = composeContext.getKey<KinoTitleRating>("kino_ratings", url)
-        kinoRatingBox.setContent {
-            var stars by androidx.compose.runtime.remember(url) {
-                androidx.compose.runtime.mutableStateOf(saved?.stars ?: 0)
-            }
-            var review by androidx.compose.runtime.remember(url) {
-                androidx.compose.runtime.mutableStateOf(saved?.review ?: "")
-            }
-            var savedFlash by androidx.compose.runtime.remember(url) {
-                androidx.compose.runtime.mutableStateOf(false)
-            }
-            KinoRatingBoxContent(
-                stars = stars,
-                review = review,
-                savedFlash = savedFlash,
-                onStars = { stars = it; savedFlash = false },
-                onReview = { review = it; savedFlash = false },
-                onSave = {
-                    composeContext.setKey("kino_ratings", url, KinoTitleRating(stars, review))
-                    savedFlash = true
-                }
-            )
-        }
-    }
 
 }

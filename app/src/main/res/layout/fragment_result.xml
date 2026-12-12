@@ -535,7 +535,9 @@
                                     android:id="@+id/download_button"
                                     android:layout_width="match_parent"
                                     android:layout_height="match_parent"
-                                    android:padding="13dp" />
+                                    android:padding="13dp"
+                                    app:download_outline_active="@drawable/bg_ring_none"
+                                    app:download_outline_non_active="@drawable/bg_ring_none" />
 
                                 <ImageView
                                     android:id="@+id/result_batch_download_button"
