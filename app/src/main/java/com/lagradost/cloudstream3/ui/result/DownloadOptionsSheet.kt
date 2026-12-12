@@ -418,9 +418,19 @@ fun DownloadOptionsSheet(
                 // the probe when the manifest or the variant URLs identify
                 // heights.
                 listOf(0).map { height ->
+                    // V77: Raj flagged the bare "Auto (best available)" —
+                    // it read like a placeholder. The row now names the
+                    // top tier the stream actually delivers, from the
+                    // link's own quality field (falling back to its
+                    // name), so the row says what Auto means here.
+                    val topTier = run {
+                        val q = link.effectiveQuality()
+                        if (q > 0) Qualities.getStringByInt(q) else null
+                    }?.takeIf { it.isNotBlank() }
                     QualityOption(
                         "${link.url}|preset-$height",
-                        if (height == 0) "Auto (best available)" else "${height}p",
+                        if (height == 0) "Auto (up to ${topTier ?: "best available"})"
+                        else "${height}p",
                         0, height, link, link.url, null,
                     )
                 }

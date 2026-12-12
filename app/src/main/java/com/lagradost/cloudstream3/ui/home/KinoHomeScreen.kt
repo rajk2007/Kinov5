@@ -34,6 +34,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -112,7 +113,8 @@ fun KinoHomeScreen(
                     itemsIndexed(rows, key = { index, row -> "${index}:${row.sectionType.name}:${row.title}" }) { _, row ->
                         when (row.sectionType) {
                             HomeSectionType.TOP10_TODAY -> Top10Section(row, onMovieClick)
-                            HomeSectionType.GENRE_PICKS -> GenrePicksRow(onGenreClick)
+                            // V77: GENRE_PICKS no longer emitted (see the
+                            // ViewModel) — every remaining row is a movie row.
                             else -> MovieSection(row, onMovieClick)
                         }
                     }
@@ -257,55 +259,47 @@ private fun HeroBanner(
                     )
                 }
             }
-            // V55: the details are ON the banner now, pinned to its
-            // BOTTOM-LEFT corner (V57: 20dp screen margin — the details
-            // screen's content margin — now that the banner is full-bleed):
-            // the name chip above the year/genre/rating row, each chip a
-            // curved frosted-glass re-blurring the very art beneath it,
-            // and they FOLLOW the movie on show.
+            // V77: the MovieBox look, per Raj's second screenshot — the
+            // title in large centered lettering near the banner's bottom,
+            // a centered outlined PLAY pill under it, and NOTHING else (no
+            // year/genre/rating chips, no frosted glass). A tap anywhere
+            // on the art still opens details; the pill reads as the
+            // action but shares the page's click.
             val current = items[pagerState.currentPage % items.size]
-            // V60: the chips blur the poster now — the same art the header shows.
-            val glassArt = current.movie.poster_path ?: current.backdropUrl
             Column(
                 modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .padding(start = 20.dp, end = 20.dp, bottom = 14.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .padding(bottom = 18.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                GlassChip(glassArt, 18.dp) {
-                    Text(
-                        current.title,
-                        color = Color.White,
-                        fontSize = 19.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 2
-                    )
-                }
+                Text(
+                    current.title,
+                    color = Color.White,
+                    fontSize = 26.sp,
+                    fontWeight = FontWeight.Black,
+                    maxLines = 2,
+                    modifier = Modifier.padding(horizontal = 24.dp)
+                )
+                // The reference's outlined pill: thin white border, transparent
+                // fill, play triangle + label, generously rounded.
                 Row(
+                    verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(24.dp))
+                        .border(1.dp, Color.White.copy(alpha = 0.9f), RoundedCornerShape(24.dp))
+                        .clickable { onMovieClick(current.movie) }
+                        .padding(horizontal = 26.dp, vertical = 10.dp)
                 ) {
-                    current.year?.let { year ->
-                        GlassChip(glassArt, 50.dp) {
-                            Text(year, color = Color.White.copy(alpha = 0.88f), fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
-                        }
-                    }
-                    current.genre?.let { genre ->
-                        GlassChip(glassArt, 50.dp) {
-                            Text(genre, color = Color.White.copy(alpha = 0.88f), fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
-                        }
-                    }
-                    current.rating?.let { rating ->
-                        GlassChip(glassArt, 50.dp) {
-                            Icon(Icons.Filled.Star, null, tint = Color(0xFFFFC53D), modifier = Modifier.size(13.dp))
-                            Text(
-                                "  $rating",
-                                color = Color.White.copy(alpha = 0.88f),
-                                fontSize = 12.5.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
-                    }
+                    Icon(Icons.Filled.PlayArrow, null, tint = Color.White, modifier = Modifier.size(20.dp))
+                    Text(
+                        "PLAY",
+                        color = Color.White,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold
+                    )
                 }
             }
         }

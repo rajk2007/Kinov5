@@ -11,6 +11,8 @@ import com.lagradost.cloudstream3.api.TMDBApi
 import com.lagradost.cloudstream3.APIHolder
 import com.lagradost.cloudstream3.mvvm.Resource
 import com.lagradost.cloudstream3.ui.APIRepository
+import com.lagradost.cloudstream3.utils.DataStore.getKey
+import com.lagradost.cloudstream3.utils.DataStore.setKey
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
@@ -120,8 +122,26 @@ class KinoHomeViewModel : ViewModel() {
         _isLoading.value = true
         _error.value = null
         _networkState.value = NetworkState.Loading
+        // V77: THE instant-open path. The last saved home (memory first,
+        // disk second) is on screen the MOMENT the app opens — no
+        // "Curating your home" wait, no provider wait, works with the
+        // internet fully off. The rows below then refresh in the
+        // background; the on-screen home only changes when a fresh
+        // fetch lands (Raj: "it's not that all the rows or movies gonna
+        // change at once").
+        val diskSnapshot = if (cachedRows == null) loadHomeSnapshot() else null
+        if (cachedRows == null && diskSnapshot?.rows?.isNotEmpty() == true) {
+            cachedRows = diskSnapshot.rows
+            cachedHeroItems = diskSnapshot.hero
+            cacheTimestamp = diskSnapshot.savedAt
+        }
         val cachedRowsSnapshot = cachedRows
         val cachedHeroSnapshot = cachedHeroItems
+        if (diskSnapshot != null) {
+            _homeRows.value = diskSnapshot.rows
+            _heroBannerItems.value = diskSnapshot.hero
+            _networkState.value = if (isNetworkAvailable()) NetworkState.Online else NetworkState.Offline
+        }
         if (cachedRowsSnapshot != null &&
             System.currentTimeMillis() - cacheTimestamp < CACHE_DURATION
         ) {
@@ -135,6 +155,9 @@ class KinoHomeViewModel : ViewModel() {
             viewModelScope.launch(Dispatchers.IO) { runCatching { KinoTapResolver.prefetchAll(cachedHeroSnapshot.orEmpty().map { it.movie }) } }
             return@launch
         }
+        // V77: an OLDER snapshot (or no network at all) still just posted
+        // above — the home is on screen either way. The only difference
+        // is the full refresh below runs instead of the background one.
         try {
             // V74: THE home fix. The provider rows are fetched SEPARATELY
             // and posted the moment they land — BEFORE the TMDB sections
@@ -169,12 +192,16 @@ class KinoHomeViewModel : ViewModel() {
             if (earlyRows.isNotEmpty()) {
                 _homeRows.value = earlyRows
                 cachedRows = earlyRows
-                cachedHeroItems = null
+                val earlyHeroItems = if (earlyHero.isNotEmpty()) prepareHeroBanner(earlyHero) else _heroBannerItems.value
+                cachedHeroItems = earlyHeroItems
                 cacheTimestamp = System.currentTimeMillis()
+                // V77: save the early home too — a snapshot written at the
+                // first good post means the NEXT open is instant even if
+                // this session dies before the full fetch lands. The hero
+                // carried over (V76 keep-early rule) is what gets saved.
+                persistHomeSnapshot(earlyRows, earlyHeroItems)
                 _networkState.value = NetworkState.Online
-                if (earlyHero.isNotEmpty()) {
-                    _heroBannerItems.value = prepareHeroBanner(earlyHero)
-                }
+                _heroBannerItems.value = earlyHeroItems
             } else if (!kinoProvidersReady()) {
                 // V76: the plugins had NOT appeared within the 15s budget
                 // (very slow cold start). The full fetch below keeps
@@ -218,6 +245,10 @@ class KinoHomeViewModel : ViewModel() {
             cachedRows = if (rows.isNotEmpty()) rows else cachedRows
             cachedHeroItems = if (heroItems.isNotEmpty()) heroItems else cachedHeroItems
             cacheTimestamp = System.currentTimeMillis()
+            // V77: the full home (or the V76-kept early home when TMDB
+            // delivered nothing) is saved to disk — the next app open
+            // posts it instantly, offline included.
+            persistHomeSnapshot(_homeRows.value!!, _heroBannerItems.value)
             Log.d("KINO_HOME", "Loaded home feed (${rows.size} rows)")
             _networkState.value = NetworkState.Online
             // V46: warm the tap resolver so hero posters open instantly
@@ -240,6 +271,7 @@ class KinoHomeViewModel : ViewModel() {
                 cachedRows = rows
                 cachedHeroItems = heroItems
                 cacheTimestamp = System.currentTimeMillis()
+                persistHomeSnapshot(rows, heroItems)
                 _homeRows.value = rows
                 _heroBannerItems.value = heroItems
                 _networkState.value = NetworkState.Online
@@ -586,8 +618,9 @@ class KinoHomeViewModel : ViewModel() {
                 if (recommends.isNotEmpty()) recommends else trending.drop(1).ifEmpty { trending },
                 personalized = recommends.isNotEmpty()
             )
-            // Genre Picks are cards, not posters — the items come from KinoGenrePicks
-            if (KinoGenrePicks.isNotEmpty()) add(HomeRow("Genre Picks", emptyList(), HomeSectionType.GENRE_PICKS))
+            // V77: Genre Picks removed — Raj asked for the home to be just
+            // the hero and movie rows; the genre feed is still reachable
+            // from search's genre chips.
             row("Anime Spotlight", HomeSectionType.ANIME_SPOTLIGHT, anime)
             row("Binge-Worthy Series", HomeSectionType.BINGE_SERIES, binge)
             row("Hidden Gems", HomeSectionType.HIDDEN_GEMS, gems)
@@ -671,13 +704,53 @@ class KinoHomeViewModel : ViewModel() {
         return manager.activeNetwork?.let { manager.getNetworkCapabilities(it) != null } == true
     }
 
+    /**
+     * V77: the home snapshot saved to disk after every successful load —
+     * the next app open posts it IMMEDIATELY (no "Curating your home"
+     * wait) and it works with the internet fully off. MovieBox-style:
+     * the last shown home is what opens the app, and the rows only swap
+     * when a fresh fetch lands in the background.
+     */
+    data class HomeSnapshot(
+        val rows: List<HomeRow>,
+        val hero: List<HeroBannerItem>,
+        val savedAt: Long
+    )
+
     private companion object {
         const val CACHE_DURATION = 30 * 60 * 1000L
+        const val HOME_SNAPSHOT_KEY = "kino_home_snapshot"
         @Volatile
         var cachedRows: List<HomeRow>? = null
         @Volatile
         var cachedHeroItems: List<HeroBannerItem>? = null
         @Volatile
         var cacheTimestamp: Long = 0L
+    }
+
+    /**
+     * V77: write the home snapshot to the app's preferences storage (the
+     * same Context.getKey/setKey path the download library uses). Called
+     * after every successful full load — the home on disk is at most one
+     * session old.
+     */
+    private fun persistHomeSnapshot(rows: List<HomeRow>, hero: List<HeroBannerItem>) {
+        try {
+            val context = CloudStreamApp.context ?: return
+            context.setKey(
+                HOME_SNAPSHOT_KEY, HomeSnapshot(rows, hero, System.currentTimeMillis())
+            )
+        } catch (persistError: Exception) {
+            Log.d("KINO_HOME", "snapshot persist failed: ${persistError.message}")
+        }
+    }
+
+    /** V77: the last saved home, or null when none was ever saved. */
+    private fun loadHomeSnapshot(): HomeSnapshot? = try {
+        val context = CloudStreamApp.context ?: return null
+        context.getKey<HomeSnapshot>(HOME_SNAPSHOT_KEY)
+    } catch (loadError: Exception) {
+        Log.d("KINO_HOME", "snapshot load failed: ${loadError.message}")
+        null
     }
 }

@@ -282,12 +282,22 @@ class KinoTrackSheetDialog(
         // swaps the media item (the player keeps position and audio); the
         // list NEVER shrinks to the picked quality.
         if (!qualityChoices.isNullOrEmpty()) {
+            // V77: the sibling path now keeps a live selected row, exactly
+            // like the video-track path — before, a tap swapped the
+            // quality but NO row ever showed the selection (Raj: "the
+            // quality got changed but it doesn't show that selected").
+            // The tapped row marks itself instantly; the swap runs after.
+            var currentQualityChoice: VideoLink? = selectedSource
+            val siblingRows = mutableListOf<Pair<VideoLink, View>>()
             qualityChoices.forEach { (label, sibling) ->
-                addRow(label, R.drawable.ic_baseline_audiotrack_24, sibling == selectedSource) {
+                val row = addRow(label, R.drawable.ic_baseline_audiotrack_24, sibling == currentQualityChoice) {
                     it.performHapticFeedback(android.view.HapticFeedbackConstants.CONTEXT_CLICK)
                     lastUserTapAt = SystemClock.uptimeMillis()
+                    currentQualityChoice = sibling
+                    siblingRows.forEach { (item, itemRow) -> updateRowSelection(itemRow, item == currentQualityChoice) }
                     onQualityChoice(sibling)
                 }
+                siblingRows += sibling to row
             }
             return
         }
