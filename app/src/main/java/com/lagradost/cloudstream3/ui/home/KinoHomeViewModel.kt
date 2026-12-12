@@ -76,6 +76,34 @@ class KinoHomeViewModel : ViewModel() {
 
     private val api = TMDBApi.create()
 
+    /**
+     * V76: true when the provider plugins Raj actually uses are loaded
+     * into APIHolder. On a COLD start this is false for the first
+     * seconds — loadAllOnlinePlugins runs later in MainActivity (590 /
+     * 1562, behind updateAllOnlinePluginsAndLoadThem's repo check) — and
+     * V75's one-shot 1-1.5s retries inside the fetches regularly lost
+     * that race, leaving the first open blank until a kill+reopen (the
+     * plugins were already in memory then, so the fetch found them
+     * instantly). Everything below polls this instead of guessing once.
+     */
+    private fun kinoProvidersReady(): Boolean = APIHolder.apis.any { api ->
+        api.name.contains("hdhub4u", true) || api.name.contains("anipm", true)
+    }
+
+    /**
+     * V76: block until the providers are ready (or the wait budget is
+     * spent) — used by loadData BEFORE the provider fetches so a cold
+     * start stops treating a still-loading plugin as "no provider".
+     * Every second counts: HDHub4u's dex load + manifest read typically
+     * lands within a few seconds of MainActivity's plugin pass.
+     */
+    private suspend fun awaitKinoProviders(maxWaitMs: Long = 15_000L) {
+        val deadline = System.currentTimeMillis() + maxWaitMs
+        while (!kinoProvidersReady() && System.currentTimeMillis() < deadline) {
+            kotlinx.coroutines.delay(1_000L)
+        }
+    }
+
     init {
         loadJob = loadData()
     }
@@ -119,6 +147,14 @@ class KinoHomeViewModel : ViewModel() {
             // answered, or its bounds expired) the richer row set
             // replaces the early one. fetchProviderRows has its own 18s
             // backstop and can never hang the UI.
+            // V76: the provider fetches START by waiting for the plugins
+            // to be registered — on a cold start they are still loading
+            // when the home composes, and the one-shot retry could not
+            // bridge the gap. The wait is bounded (15s), and on a warm
+            // start / second open it returns immediately (the plugins
+            // are already in APIHolder, kinoProvidersReady() is true on
+            // the first poll — zero added delay for Raj's reopen case).
+            awaitKinoProviders()
             val earlyRows = withTimeoutOrNull(20_000L) {
                 runCatching { fetchProviderRows() }.getOrDefault(emptyList())
             }.orEmpty()
@@ -139,14 +175,48 @@ class KinoHomeViewModel : ViewModel() {
                 if (earlyHero.isNotEmpty()) {
                     _heroBannerItems.value = prepareHeroBanner(earlyHero)
                 }
+            } else if (!kinoProvidersReady()) {
+                // V76: the plugins had NOT appeared within the 15s budget
+                // (very slow cold start). The full fetch below keeps
+                // running, but the provider fetch is re-run the moment a
+                // provider registers — the home recovers IN PLACE this
+                // session instead of staying blank until a reopen.
+                viewModelScope.launch(Dispatchers.IO) {
+                    // V76: start the watchdog from this launch; cacheTimestamp
+                    // is 0L on a cold start and would expire immediately.
+                    val watchStartedAt = System.currentTimeMillis()
+                    while (!kinoProvidersReady()) {
+                        kotlinx.coroutines.delay(1_000L)
+                        // cap the watch at a minute — after that the
+                        // user has bigger problems than the home
+                        if (System.currentTimeMillis() > watchStartedAt + 60_000L) return@launch
+                    }
+                    runCatching {
+                        val lateRows = fetchProviderRows()
+                        val lateHero = fetchProviderHeroItems()
+                        if (lateRows.isNotEmpty()) {
+                            _homeRows.value = lateRows
+                            _networkState.value = NetworkState.Online
+                            if (lateHero.isNotEmpty()) {
+                                _heroBannerItems.value = prepareHeroBanner(lateHero)
+                            }
+                        }
+                    }
+                }
             }
             val (rows, heroItems) = withTimeoutOrNull(90_000L) { fetchHomeData() }
                 ?: throw IllegalStateException("Home is taking too long — your connection may be too slow")
             if (rows.isEmpty()) throw IllegalStateException("No home content available")
-            _homeRows.value = rows
-            _heroBannerItems.value = heroItems
-            cachedRows = rows
-            cachedHeroItems = heroItems
+            // V76: on Raj's network the TMDB sections are all dead, so the
+            // full fetch's rows are the provider rows and its hero list is
+            // EMPTY — the unconditional posts used to wipe a provider hero
+            // that had already landed. Keep whatever the early post built
+            // when the full pass returns nothing for that slot. (When TMDB
+            // answers, its lists are non-empty and take over as before.)
+            _homeRows.value = if (rows.isNotEmpty()) rows else _homeRows.value
+            _heroBannerItems.value = if (heroItems.isNotEmpty()) heroItems else _heroBannerItems.value
+            cachedRows = if (rows.isNotEmpty()) rows else cachedRows
+            cachedHeroItems = if (heroItems.isNotEmpty()) heroItems else cachedHeroItems
             cacheTimestamp = System.currentTimeMillis()
             Log.d("KINO_HOME", "Loaded home feed (${rows.size} rows)")
             _networkState.value = NetworkState.Online
