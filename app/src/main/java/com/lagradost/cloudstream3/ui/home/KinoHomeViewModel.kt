@@ -122,12 +122,23 @@ class KinoHomeViewModel : ViewModel() {
             val earlyRows = withTimeoutOrNull(20_000L) {
                 runCatching { fetchProviderRows() }.getOrDefault(emptyList())
             }.orEmpty()
+            // V75: the hero rides the SAME early post — the banner is the
+            // home's face and Raj asked for it to show HDHub4u's Latest +
+            // Trending content with the existing auto-scroll. It is one
+            // bounded fetch (2 categories), posted with the rows so the
+            // screen is complete the moment the providers answer.
+            val earlyHero = withTimeoutOrNull(12_000L) {
+                runCatching { fetchProviderHeroItems() }.getOrDefault(emptyList())
+            }.orEmpty()
             if (earlyRows.isNotEmpty()) {
                 _homeRows.value = earlyRows
                 cachedRows = earlyRows
                 cachedHeroItems = null
                 cacheTimestamp = System.currentTimeMillis()
                 _networkState.value = NetworkState.Online
+                if (earlyHero.isNotEmpty()) {
+                    _heroBannerItems.value = prepareHeroBanner(earlyHero)
+                }
             }
             val (rows, heroItems) = withTimeoutOrNull(90_000L) { fetchHomeData() }
                 ?: throw IllegalStateException("Home is taking too long — your connection may be too slow")
@@ -260,6 +271,61 @@ class KinoHomeViewModel : ViewModel() {
     } ?: emptyList()
 
     /**
+     * V75: the hero banner's PROVIDER source — HDHub4u's Trending +
+     * Latest mainPage categories, deduped. TMDB never loads on Raj's
+     * network, so prepareHeroBanner's backdrop filter dropped every
+     * provider item and the home rendered with NO banner at all. These
+     * items carry providerUrl/providerApiName so a hero tap opens
+     * details instantly (handleMovieTap's instant path 1). The rows for
+     * these two categories are fetched with nameIndex (one category each,
+     * not all 19), so the fast path is cheap.
+     */
+    private suspend fun fetchProviderHeroItems(): List<MovieResult> {
+        var apis = APIHolder.apis.filter { api ->
+            api.hasMainPage && api.name.contains("hdhub4u", true)
+        }
+        if (apis.isEmpty()) {
+            kotlinx.coroutines.delay(1_000)
+            apis = APIHolder.apis.filter { api ->
+                api.hasMainPage && api.name.contains("hdhub4u", true)
+            }
+        }
+        if (apis.isEmpty()) return emptyList()
+        val api = apis.first()
+        return runCatching {
+            val repo = APIRepository(api)
+            // mainPage order (verified in the plugin dex): Trending, then
+            // Latest, then 17 genre categories. Fetch ONLY those two, by
+            // index, so the hero's network cost is 2 page loads.
+            val wanted = listOf("Trending", "Latest")
+            val indexes = api.mainPage
+                .mapIndexedNotNull { index, page -> if (page.name in wanted) index else null }
+                .take(2)
+            indexes.map { index ->
+                runCatching {
+                    val resource = repo.getMainPage(1, index)
+                    (resource as? Resource.Success)?.value
+                }.getOrNull()
+            }.filterNotNull()
+                .flatMap { it }
+                .filterNotNull()
+                .flatMap { response -> response.items }
+                .flatMap { category -> category.list }
+                .map { response ->
+                    MovieResult(
+                        id = response.url.hashCode(),
+                        title = response.name,
+                        poster_path = response.posterUrl,
+                        providerUrl = response.url,
+                        providerApiName = response.apiName.ifBlank { api.name }
+                    )
+                }
+                .distinctBy { it.providerUrl }
+                .take(8)
+        }.getOrDefault(emptyList())
+    }
+
+    /**
      * V73: provider rows straight from HDHub4u and AniPm — the two
      * providers Raj actually uses, whose network path WORKS on his phone
      * (search and playback already run through it). TMDB is stalled from
@@ -318,7 +384,13 @@ class KinoHomeViewModel : ViewModel() {
                                     )
                                 }
                                 HomeRow(
-                                    title = "${api.name} · ${category.name}",
+                                    // V75: the category name alone — Raj asked
+                                    // for the "HDHub4u ·" prefix gone ("it shows
+                                    // like HDHub4u. Latest, HDHub4u. Trending").
+                                    // AniPm rows keep "AniPm ·" so anime rows are
+                                    // still labeled apart from movie rows.
+                                    title = if (api.name.contains("hdhub4u", true)) category.name
+                                    else "${api.name} · ${category.name}",
                                     items = items,
                                     sectionType = HomeSectionType.PROVIDER_ROW
                                 )
@@ -496,7 +568,15 @@ class KinoHomeViewModel : ViewModel() {
             year == null || year >= thisYear - 1
         }
         val picked = if (fresh != null && fresh.size >= 3) fresh else content
-        return picked.filter { !it.backdrop_path.isNullOrBlank() }.take(6).map { movie ->
+        // V75: provider items have no backdrop_path — the old filter
+        // dropped EVERY one of them, so with TMDB dead the home rendered
+        // with NO hero banner at all (Raj's screenshot). Provider items
+        // pass straight through (their poster is the art, full-bleed Fit
+        // in the banner); TMDB items keep the backdrop requirement.
+        val heroPool = picked.filter { movie ->
+            movie.providerUrl != null || !movie.backdrop_path.isNullOrBlank()
+        }
+        return heroPool.take(6).map { movie ->
             // V50: the hero poster is fetched at FULL-HD+ quality — TMDB
             // "original" (typically 2000x3000, comfortably past 1080p) —
             // instead of the w500 every section poster uses. Only these 6

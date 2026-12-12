@@ -3001,6 +3001,17 @@ class ResultViewModel2 : ViewModel() {
                                     cacheTime = System.currentTimeMillis(),
                                 )
                             )
+                            // V75: post the TRAILERS too. The first pass ran
+                            // loadTrailers on the un-enriched response (no
+                            // trailers — the provider never sends any), so
+                            // the Trailer pill never appeared and the button
+                            // only showed after a reopen. The enriched
+                            // response carries the YouTube trailer TMDB
+                            // found; posting it now makes the pill appear
+                            // in place when enrichment lands.
+                            if (enrichedResponse.trailers.isNotEmpty()) {
+                                loadTrailers(enrichedResponse)
+                            }
                             postSuccessful(
                                 loadResponse = enrichedResponse,
                                 mainId = enrichedId,
