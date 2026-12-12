@@ -1799,7 +1799,7 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
                     // instead of a small centered letterbox.
                     resultPosterBackground.scaleType =
                         if (heroIsBackdrop) android.widget.ImageView.ScaleType.CENTER_CROP
-                        else android.widget.ImageView.ScaleType.FIT_START
+                        else android.widget.ImageView.ScaleType.FIT_CENTER
                     resultHeroFade.isVisible = heroIsBackdrop
                     resultPosterBackground.loadImage(
                         d.posterBackgroundImage,

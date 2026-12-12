@@ -104,7 +104,14 @@ fun KinoSearchScreen(
         )
         Spacer(Modifier.height(24.dp))
 
-        if (isLoading) {
+        if (isLoading && results.isEmpty()) {
+            // V74: only the first search of a session (no results yet to
+            // keep) shows the big centered spinner. While rows are already
+            // on screen, the list stays visible and tappable through the
+            // new fan-out — the spinner used to swallow the whole results
+            // area on every keystroke, forcing Raj to race it to tap a
+            // poster. (Providers stream rows incrementally; the sort in
+            // the finally settles the final order.)
             Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator(color = SearchAccent)
             }

@@ -141,12 +141,14 @@ import com.lagradost.cloudstream3.utils.newExtractorLink
 import com.lagradost.cloudstream3.utils.txt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.TimeUnit
 
 /** This starts at 1 */
@@ -2640,14 +2642,24 @@ class ResultViewModel2 : ViewModel() {
                     // often produced 0 rows). TMDB recommendations are one
                     // fast call and the panel appears reliably.
                     val tmdbRows = runCatching {
-                        val search = com.lagradost.cloudstream3.api.TMDBApi.create()
-                            .searchMulti(apiKey = com.lagradost.cloudstream3.api.TMDBApi.API_KEY, query = loadResponse.name)
+                        // V74: bounded — on a dead TMDB path this call used to
+                        // burn its full 45s client cap before the genre
+                        // fallback below could run, so MLT took ~45s+ to
+                        // appear (or never). 12s cap: TMDB-first stays, but
+                        // the provider genre pages (the working path) take
+                        // over fast when TMDB is stalled.
+                        val search = withTimeoutOrNull(12_000L) {
+                            com.lagradost.cloudstream3.api.TMDBApi.create()
+                                .searchMulti(apiKey = com.lagradost.cloudstream3.api.TMDBApi.API_KEY, query = loadResponse.name)
+                        } ?: return@runCatching emptyList<SearchResponse>()
                         val match = search.results.firstOrNull { result ->
                             (result.media_type == "movie" || result.media_type == "tv") && result.id != null
                         } ?: return@runCatching emptyList<SearchResponse>()
-                        val recs = com.lagradost.cloudstream3.api.TMDBApi.create()
-                            .getRecommendations(match.media_type!!, match.id!!, com.lagradost.cloudstream3.api.TMDBApi.API_KEY)
-                            .results.filter { it.id != null && (it.title ?: it.name) != null }
+                        val recs = withTimeoutOrNull(12_000L) {
+                            com.lagradost.cloudstream3.api.TMDBApi.create()
+                                .getRecommendations(match.media_type!!, match.id!!, com.lagradost.cloudstream3.api.TMDBApi.API_KEY)
+                        }?.results?.filter { it.id != null && (it.title ?: it.name) != null }
+                            ?: return@runCatching emptyList<SearchResponse>()
                         val api = APIHolder.apis.firstOrNull()
                             ?: return@runCatching emptyList<SearchResponse>()
                         recs.map { result ->
@@ -2954,14 +2966,49 @@ class ResultViewModel2 : ViewModel() {
 
                 is Resource.Success -> {
                     if (!isActive) return@ioSafe
-                    // V62: enrich FIRST. The TMDB poster swap must land in the
-                    // download header cache below (the Library's Downloading /
-                    // Downloaded / Continue Watching cards all read it) and in
-                    // every downstream store, not only on the rendered page.
-                    val enriched = runCatching { enrichKdesaFromTmdb(data.value) }
-                        .getOrDefault(data.value)
+                    // V74: the page posts FIRST from the provider data — the
+                    // details screen renders immediately (poster, title, plot,
+                    // links all come from HDHub4u / AniPm, the network path
+                    // that WORKS). The TMDB enrichment (poster swap, cast
+                    // images, trailers, backdrop) runs bounded at 12s in the
+                    // background; when it lands, postSuccessful re-posts with
+                    // the enriched response and the page upgrades in place.
+                    // On Raj's dead-TMDB network the first render used to
+                    // wait out two 45s TMDB calls before anything showed —
+                    // that WAS "tap takes too much time to show".
                     val loadResponse = ioWork {
-                        applyMeta(enriched, currentMeta, currentSync).first
+                        applyMeta(data.value, currentMeta, currentSync).first
+                    }
+                    viewModelScope.launch(Dispatchers.IO) {
+                        val enriched = withTimeoutOrNull(12_000L) {
+                            runCatching { enrichKdesaFromTmdb(data.value) }.getOrNull()
+                        }
+                        if (enriched != null && currentResponse?.url == validUrl) {
+                            val enrichedResponse = ioWork {
+                                applyMeta(enriched, currentMeta, currentSync).first
+                            }
+                            val enrichedId = enrichedResponse.getId()
+                            setKey(
+                                DOWNLOAD_HEADER_CACHE,
+                                enrichedId.toString(),
+                                DownloadObjects.DownloadHeaderCached(
+                                    apiName = apiName,
+                                    url = validUrl,
+                                    type = enrichedResponse.type,
+                                    name = enrichedResponse.name,
+                                    poster = enrichedResponse.posterUrl,
+                                    id = enrichedId,
+                                    cacheTime = System.currentTimeMillis(),
+                                )
+                            )
+                            postSuccessful(
+                                loadResponse = enrichedResponse,
+                                mainId = enrichedId,
+                                updateEpisodes = false,
+                                updateFillers = false,
+                                apiRepository = repo
+                            )
+                        }
                     }
                     if (!isActive) return@ioSafe
                     val mainId = loadResponse.getId()
@@ -2984,9 +3031,9 @@ class ResultViewModel2 : ViewModel() {
                         )
                     )
                     if (loadTrailers)
-                        loadTrailers(enriched)
+                        loadTrailers(loadResponse)
                     postSuccessful(
-                        enriched,
+                        loadResponse,
                         mainId,
                         updateEpisodes = true,
                         updateFillers = showFillers,

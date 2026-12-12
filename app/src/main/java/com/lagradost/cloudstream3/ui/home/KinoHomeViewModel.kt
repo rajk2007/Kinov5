@@ -108,13 +108,27 @@ class KinoHomeViewModel : ViewModel() {
             return@launch
         }
         try {
-            // V72: 90s backstop on the whole fetch. With the 45s client
-            // call cap every leaf call terminates on its own, so this only
-            // fires on a non-HTTP hang — and it converts "Curating your
-            // home forever" into the honest error + retry path below.
-            // Generous by design: nothing still working gets cancelled
-            // (that was V70's sin — 10s per section killed slow-but-
-            // working calls and left the home empty).
+            // V74: THE home fix. The provider rows are fetched SEPARATELY
+            // and posted the moment they land — BEFORE the TMDB sections
+            // are awaited — so a dead TMDB can no longer hold the home
+            // behind 45s of section calls before anything renders. The
+            // screen shows rows as soon as _homeRows is non-empty (it
+            // gates on "loading && rows.isEmpty()", so an early post
+            // renders instantly even while the spinner flag is still up).
+            // The full fetch then continues; when it finishes (TMDB
+            // answered, or its bounds expired) the richer row set
+            // replaces the early one. fetchProviderRows has its own 18s
+            // backstop and can never hang the UI.
+            val earlyRows = withTimeoutOrNull(20_000L) {
+                runCatching { fetchProviderRows() }.getOrDefault(emptyList())
+            }.orEmpty()
+            if (earlyRows.isNotEmpty()) {
+                _homeRows.value = earlyRows
+                cachedRows = earlyRows
+                cachedHeroItems = null
+                cacheTimestamp = System.currentTimeMillis()
+                _networkState.value = NetworkState.Online
+            }
             val (rows, heroItems) = withTimeoutOrNull(90_000L) { fetchHomeData() }
                 ?: throw IllegalStateException("Home is taking too long — your connection may be too slow")
             if (rows.isEmpty()) throw IllegalStateException("No home content available")

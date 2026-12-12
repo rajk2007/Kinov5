@@ -155,8 +155,14 @@ class KinoSearchViewModel : ViewModel() {
     }
 
     private suspend fun searchProviders(searchQuery: String) {
+        // V74: results are NO LONGER blanked at fan-out start. The old
+        // clear made every keystroke flash the list away and replace it
+        // with a spinner — Raj's race: "result shows instantly, then
+        // goes loading/searching again, I tap the result in that exact
+        // moment or it takes too much time to come". The list keeps the
+        // previous results, still tappable, until the new query's rows
+        // land; the re-sorts as rows arrive and in the finally.
         _isLoading.value = true
-        _results.value = emptyList()
         // V68: search EVERY installed-and-enabled provider in parallel
         // (each call already has its own 8s timeout). The old code waited
         // up to 30s for a CNC Verse provider to appear — with CNC gone
