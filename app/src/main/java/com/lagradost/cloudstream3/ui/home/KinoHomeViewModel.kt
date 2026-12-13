@@ -108,6 +108,34 @@ class KinoHomeViewModel : ViewModel() {
         }
     }
 
+    private val _isRefreshing = MutableStateFlow(false)
+    val isRefreshing: StateFlow<Boolean> = _isRefreshing.asStateFlow()
+
+    /**
+     * V81: the pull-to-refresh handler — re-fetches the full home on the
+     * user's gesture and re-reads the network state after the fetch.
+     */
+    fun refreshNow() {
+        if (_isRefreshing.value) return
+        _isRefreshing.value = true
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                refreshDataInBackground()
+                _networkState.value = if (isNetworkAvailable()) NetworkState.Online else NetworkState.Offline
+            } finally {
+                _isRefreshing.value = false
+            }
+        }
+    }
+
+    /** V81: clear the stale offline hint and refresh when connectivity returns. */
+    fun onConnectivityRegained() {
+        if (isNetworkAvailable() && _networkState.value != NetworkState.Online) {
+            _networkState.value = NetworkState.Online
+            viewModelScope.launch { refreshDataInBackground() }
+        }
+    }
+
     init {
         loadJob = loadData()
     }

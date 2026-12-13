@@ -484,6 +484,34 @@ suspend fun enrichKdesaFromTmdb(loadResponse: LoadResponse): LoadResponse {
                 .filter { it.isNotBlank() }
             if (genreNames.isNotEmpty()) loadResponse.tags = genreNames.take(6)
         }
+
+        // V81: TMDB's own recommendations become the page's More Like This.
+        if (loadResponse.recommendations.isNullOrEmpty()) {
+            runCatching {
+                val recs = api.getRecommendations(
+                    type = mediaType,
+                    id = match.id,
+                    apiKey = TMDBApi.API_KEY
+                )
+                val providerApi = getApiFromNameNull(loadResponse.apiName) ?: return@runCatching
+                val rows = recs.results.orEmpty()
+                    .filter { it.title != null || it.name != null }
+                    .map { rec ->
+                        val poster = rec.poster_path?.let { TMDBApi.IMAGE_BASE_URL + it }
+                        val recType = when {
+                            rec.media_type.equals("tv", true) -> TvType.TvSeries
+                            else -> TvType.Movie
+                        }
+                        providerApi.newMovieSearchResponse(
+                            name = rec.title ?: rec.name ?: "",
+                            url = "tmdb:${rec.id}",
+                            type = recType,
+                            fix = false
+                        ) { posterUrl = poster }
+                    }
+                if (rows.isNotEmpty()) loadResponse.recommendations = rows.take(12)
+            }
+        }
     }
     return loadResponse
 }
@@ -2953,7 +2981,7 @@ class ResultViewModel2 : ViewModel() {
                     // immediately as before (the old instant-render path is
                     // the fallback, never the default). AniPm is untouched —
                     // it ships its own cast and trailers.
-                    val hdhub4uEnrich = if (api.name.contains("hdhub4u", true)) {
+                    val hdhub4uEnrich = if (api.name.contains("hdhub4u", true) || api.name.contains("anipm", true)) {
                         withTimeoutOrNull(12_000L) {
                             runCatching { enrichKdesaFromTmdb(data.value) }.getOrNull()
                         }

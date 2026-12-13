@@ -66,6 +66,7 @@ import com.lagradost.cloudstream3.APIHolder
 import com.lagradost.cloudstream3.CommonActivity.showToast
 import com.lagradost.cloudstream3.DubStatus
 import com.lagradost.cloudstream3.AnimeLoadResponse
+import com.lagradost.cloudstream3.MainActivity
 import com.lagradost.cloudstream3.LoadResponse
 import com.lagradost.cloudstream3.LoadResponse.Companion.isMovie
 import com.lagradost.cloudstream3.MainActivity.Companion.afterPluginsLoadedEvent
@@ -108,6 +109,7 @@ import com.lagradost.cloudstream3.ui.search.SearchAdapter
 import com.lagradost.cloudstream3.ui.search.SearchHelper
 import com.lagradost.cloudstream3.ui.result.MltAdapter
 import com.lagradost.cloudstream3.ui.setRecycledViewPool
+import com.lagradost.cloudstream3.ui.search.SearchClickCallback
 import com.lagradost.cloudstream3.ui.settings.SettingsGeneral.Companion.pickDownloadPath
 import com.lagradost.cloudstream3.ui.settings.utils.getChooseFolderLauncher
 import com.lagradost.cloudstream3.syncproviders.AccountManager.Companion.secondsToReadable
@@ -2078,7 +2080,27 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
                     resultMltList.layoutManager =
                         LinearLayoutManager(context, LinearLayoutManager.HORIZONTAL, false)
                     resultMltList.adapter = MltAdapter { callback ->
-                        SearchHelper.handleSearchClickCallback(callback)
+                        // V81: resolve TMDB recommendation rows through the
+                        // provider search before opening the real details page.
+                        val card = callback.card
+                        if (card.url.startsWith("tmdb:")) {
+                            ioSafe {
+                                val found = com.lagradost.cloudstream3.ui.home.KinoTapResolver.searchFor(card.name)
+                                activity?.runOnUiThread {
+                                    if (found != null) {
+                                        SearchHelper.handleSearchClickCallback(
+                                            SearchClickCallback(callback.action, callback.view, callback.position, found)
+                                        )
+                                    } else {
+                                        MainActivity.nextSearchQuery = card.name
+                                        activity?.findViewById<com.google.android.material.bottomnavigation.BottomNavigationView>(com.lagradost.cloudstream3.R.id.nav_view)
+                                            ?.selectedItemId = com.lagradost.cloudstream3.R.id.navigation_search
+                                    }
+                                }
+                            }
+                        } else {
+                            SearchHelper.handleSearchClickCallback(callback)
+                        }
                     }
                 }
                 (resultMltList.adapter as? MltAdapter)?.submitList(recommendations ?: emptyList())

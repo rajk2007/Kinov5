@@ -1,5 +1,7 @@
 package com.lagradost.cloudstream3.ui.home
 
+import android.content.Context
+import android.net.ConnectivityManager
 import android.os.Bundle
 import android.util.Log
 import android.view.LayoutInflater
@@ -110,6 +112,9 @@ object KinoTapResolver {
             }
     }
 
+    // V81: public wrapper for TMDB More Like This rows.
+    suspend fun searchFor(title: String): SearchResponse? = searchAll(title)
+
     private suspend fun searchAll(query: String): SearchResponse? {
         val apis = APIHolder.apis.filter { api ->
             val nameLower = api.name.lowercase()
@@ -165,11 +170,24 @@ class KinoHomeFragment : Fragment() {
     private var tapJob: Job? = null
     private val resolvingTitle = mutableStateOf<String?>(null)
 
+    // V81: live connectivity — flips the home's offline hint off the moment
+    // the network returns. The callback is registered in onStart and removed
+    // in onStop; the ViewModel side re-runs the background refresh.
+    private val connectivityCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: android.net.Network) {
+            activity?.runOnUiThread { viewModelKino?.onConnectivityRegained() }
+        }
+    }
+    private var viewModelKino: KinoHomeViewModel? = null
+
     override fun onCreateView(
         inflater: LayoutInflater,
         container: ViewGroup?,
         savedInstanceState: Bundle?
     ): View {
+        // V81: capture the fragment-scoped ViewModel before composition so
+        // the connectivity callback always has a live reference.
+        viewModelKino = androidx.lifecycle.ViewModelProvider(this)[KinoHomeViewModel::class.java]
         return ComposeView(requireContext()).apply {
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
             setContent {
@@ -220,9 +238,21 @@ class KinoHomeFragment : Fragment() {
     }
 
     override fun onStop() {
+        val manager = context?.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        manager?.unregisterNetworkCallback(connectivityCallback)
         super.onStop()
         tapJob?.cancel()
         resolvingTitle.value = null
+    }
+
+    override fun onStart() {
+        super.onStart()
+        val manager = context?.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        manager?.registerNetworkCallback(
+            android.net.NetworkRequest.Builder().build(),
+            connectivityCallback
+        )
+        viewModelKino?.onConnectivityRegained()
     }
 
     private fun handleMovieTap(movie: MovieResult) {

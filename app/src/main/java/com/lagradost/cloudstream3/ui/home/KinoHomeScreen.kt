@@ -1,5 +1,8 @@
+@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+
 package com.lagradost.cloudstream3.ui.home
 
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -100,6 +103,16 @@ fun KinoHomeScreen(
             if (loading && rows.isEmpty()) {
                 LoadingHome()
             } else {
+                // V81: pull-to-refresh, the normal-app gesture — scroll
+                // down at the top of the home and release to re-fetch
+                // (Raj: "add refresh that can be done by scrolling down
+                // the home like normal apps"). isRefreshing mirrors the
+                // pull; onRefresh hands the re-fetch to the ViewModel.
+                androidx.compose.material3.pulltorefresh.PullToRefreshBox(
+                    isRefreshing = viewModel.isRefreshing.collectAsState().value,
+                    onRefresh = { viewModel.refreshNow() },
+                    modifier = Modifier.fillMaxSize()
+                ) {
                 LazyColumn(contentPadding = PaddingValues(bottom = 96.dp)) {
                     item { HomeHeader(onSearchClick) }
                     if (heroItems.isNotEmpty()) {
@@ -118,6 +131,7 @@ fun KinoHomeScreen(
                             else -> MovieSection(row, onMovieClick)
                         }
                     }
+                }
                 }
             }
         }
@@ -226,7 +240,14 @@ private fun HeroBanner(
                     // exactly as it is.
                     AsyncImage(
                         model = ImageRequest.Builder(context)
-                            .data(item.movie.poster_path ?: item.backdropUrl ?: "")
+                            // V81: BACKDROP FIRST — the TMDB backdrop is
+                            // landscape, so it fills the banner's width edge
+                            // to edge with no letterbox sides (Raj: "poster
+                            // is cut off from both sides so give poster that
+                            // can fill the sides too"). The portrait poster
+                            // stays the fallback for provider items, whose
+                            // backdrop is null. The fade scrim is untouched.
+                            .data(item.movie.backdrop_path ?: item.movie.poster_path ?: item.backdropUrl ?: "")
                             .crossfade(300)
                             .build(),
                         contentDescription = item.title,
@@ -555,9 +576,56 @@ private fun NetworkHint(state: KinoHomeViewModel.NetworkState) {
 
 @Composable
 private fun LoadingHome() {
-    Column(modifier = Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
-        CircularProgressIndicator(color = KinoRed)
-        Spacer(Modifier.height(14.dp))
-        Text("Curating your home", color = Color.White.copy(alpha = .7f))
+    // V81: a skeleton shimmer — the home's own shape (a hero block, then
+    // three poster rows) pulsing instead of a spinner + "Curating your
+    // home" (Raj asked for the skeleton). The pulse is a single infinite
+    // alpha wave; no text anywhere.
+    val transition = androidx.compose.animation.core.rememberInfiniteTransition(label = "skeleton")
+    val pulse by transition.animateFloat(
+        initialValue = 0.45f,
+        targetValue = 1f,
+        animationSpec = androidx.compose.animation.core.infiniteRepeatable(
+            animation = androidx.compose.animation.core.tween(durationMillis = 700),
+            repeatMode = androidx.compose.animation.core.RepeatMode.Reverse
+        ),
+        label = "skeletonPulse"
+    )
+    val bone = Color(0xFF232329).copy(alpha = pulse)
+
+    Column(modifier = Modifier.fillMaxSize().padding(horizontal = 20.dp)) {
+        Spacer(Modifier.height(12.dp))
+        // the hero block: a tall rounded slab, 50% of the screen height
+        val heroHeight = (LocalConfiguration.current.screenHeightDp * 0.50f).dp
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(heroHeight)
+                .clip(RoundedCornerShape(10.dp))
+                .background(bone)
+        )
+        Spacer(Modifier.height(22.dp))
+        // three section rows: a title bar + a scrolling run of poster slabs
+        repeat(3) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(0.42f)
+                    .height(18.dp)
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(bone)
+            )
+            Spacer(Modifier.height(10.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                repeat(3) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .aspectRatio(2f / 3f)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(bone)
+                    )
+                }
+            }
+            Spacer(Modifier.height(22.dp))
+        }
     }
 }
