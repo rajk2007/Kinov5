@@ -38,8 +38,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material3.Badge
-import androidx.compose.material3.BadgedBox
 import androidx.compose.ui.res.painterResource
 import com.lagradost.cloudstream3.services.KinoNotificationCenter
 import androidx.compose.material3.CircularProgressIndicator
@@ -164,13 +162,23 @@ fun KinoHomeScreen(
 @Composable
 private fun HomeHeader(
     onSearchClick: () -> Unit,
-    onNotificationsClick: () -> Unit,
-    unreadCount: Int
+    onNotificationsClick: () -> Unit = {},
+    unreadCount: Int = 0
 ) {
+    // V86: a hairline BORDER under the status bar (Raj: "set a border at
+    // the top so the app content doesn't get mixed with mobile navigation
+    // like battery, network, time"). The status-bar inset stays clear of
+    // text; the 1dp line marks where the app content begins.
+    Column(modifier = Modifier.fillMaxWidth().statusBarsPadding()) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(1.dp)
+                .background(Color(0x33FFFFFF))
+        )
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .statusBarsPadding()
             // V50: the header is FLUSH under the status bar — 0dp gap, as
             // high as it physically goes. (V50 was asked for another 0.1cm
             // up, but the V49 position was already 3dp under the status
@@ -181,40 +189,11 @@ private fun HomeHeader(
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text("KINO", color = KinoRed, fontSize = 30.sp, fontWeight = FontWeight.Black)
-        // V70: the build chip leaves the home header — the identity plate
-        // was clutter Raj did not want next to the logo.
-        // V83: the NOTIFICATION BELL beside the search button (Raj: "in
-        // home screen in top right corner there is a search button so
-        // beside that place a notification button"). A red count badge
-        // marks unread; a tap opens the in-app notification center.
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            BadgedBox(
-                badge = {
-                    if (unreadCount > 0) {
-                        Badge(containerColor = KinoRed, contentColor = Color.White) {
-                            Text(
-                                if (unreadCount > 99) "99+" else unreadCount.toString(),
-                                fontSize = 9.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                    }
-                }
-            ) {
-                IconButton(onClick = onNotificationsClick) {
-                    Icon(
-                        painterResource(
-                            if (unreadCount > 0) {
-                                com.lagradost.cloudstream3.R.drawable.ic_filled_notifications_24dp
-                            } else {
-                                com.lagradost.cloudstream3.R.drawable.baseline_notifications_none_24
-                            }
-                        ),
-                        contentDescription = "Notifications",
-                        tint = Color.White
-                    )
-                }
-            }
+            // V70: the build chip leaves the home header — the identity plate
+            // was clutter Raj did not want next to the logo.
+            // V86: the NOTIFICATION BELL is REMOVED from the home header
+            // (Raj: "remove the notification button from the home
+            // screen") — only the search button remains at the corner.
             IconButton(onClick = onSearchClick) { Icon(Icons.Filled.Search, "Search", tint = Color.White) }
         }
     }

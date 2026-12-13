@@ -295,11 +295,23 @@ fun KinoLibraryScreen(
 
 @Composable
 private fun LibraryHeader() {
-    Row(
+    // V86: the same top hairline as the home (Raj: "do add the border in
+    // home and library section") — a 1dp line under the status-bar inset
+    // separating the system clock/battery row from the app content.
+    Column(
         modifier = Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.statusBars)
-            .padding(horizontal = 16.dp, vertical = 15.dp),
     ) {
-        Text("KINO", color = KinoRed, fontSize = 28.sp, fontWeight = FontWeight.Bold, letterSpacing = 3.sp)
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(1.dp)
+                .background(Color(0x33FFFFFF))
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 15.dp),
+        ) {
+            Text("KINO", color = KinoRed, fontSize = 28.sp, fontWeight = FontWeight.Bold, letterSpacing = 3.sp)
+        }
     }
 }
 
@@ -350,8 +362,17 @@ private fun ContinueWatchingCard(
                     .clickable(onClick = onClick).padding(horizontal = 12.dp, vertical = 7.dp),
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Icon(Icons.Default.PlayArrow, contentDescription = "Resume Play", tint = Color.White, modifier = Modifier.size(16.dp))
-                    Text("Resume Play", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                    if (completed) {
+                        // V86: a finished movie/episode shows COMPLETED with a
+                        // gold check in the center pill (Raj: "when the movie
+                        // is completed library section should show completed
+                        // in the middle where it shows continue watching").
+                        Icon(Icons.Default.CheckCircle, contentDescription = "Completed", tint = Color(0xFFFBBF24), modifier = Modifier.size(16.dp))
+                        Text("Completed", color = Color(0xFFFBBF24), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                    } else {
+                        Icon(Icons.Default.PlayArrow, contentDescription = "Resume Play", tint = Color.White, modifier = Modifier.size(16.dp))
+                        Text("Resume Play", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                    }
                 }
             }
             Text(

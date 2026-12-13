@@ -338,9 +338,12 @@ class GeneratorPlayer : FullScreenPlayer() {
     private fun getPos(): Long {
         val durPos = getViewPos(viewModel.state.generatorState?.id) ?: return 0L
         if (durPos.duration == 0L) return 0L
-        if (durPos.position * 100L / durPos.duration > 95L) {
-            return 0L
-        }
+        // V86: the ≥95% cap is GONE — a movie with "5 minutes left" (or 2
+        // minutes, or 1 SECOND) resumes at its REAL saved position instead
+        // of restarting from the start (Raj: "even if 1 second is left it
+        // should resume there"). The cap was the old "finished titles
+        // start over" rule, obsolete since V85 keeps finished titles in
+        // Continue Watching with real positions.
         return durPos.position
     }
 
@@ -610,15 +613,21 @@ class GeneratorPlayer : FullScreenPlayer() {
         // quality sheet offers the group's siblings. Key shape matches
         // SourceGroups.group(): "|<stripped source>".
         currentSelectedGroupKey = try {
-            // V69: the whole name (quality words surround the server token),
-            // exactly like SourceGroups.group() computes it.
-            val namedSource = link.first?.source.orEmpty().ifBlank {
-                link.first?.name.orEmpty().substringBefore('[').trim()
-            }
-            com.lagradost.cloudstream3.ui.player.merge.SourceGroups
-                .stripQuality(namedSource)
-                .takeIf { it.isNotBlank() }
-                ?.let { "|$it" }
+            // V86: the key uses the EXACT chain SourceGroups.group() uses —
+            // stripQuality(link NAME), and when that strips to nothing, the
+            // URL host. (V85 read link.SOURCE first, but that field is the
+            // API name like "HDHub4u", which NEVER equals the name-derived
+            // group keys — so the Kino V1/V2/V3 provider rows never marked
+            // the playing group. Raj: "it doesn't show which provider is
+            // selected".)
+            val linkName = link.first?.name.orEmpty()
+            val stripped = com.lagradost.cloudstream3.ui.player.merge.SourceGroups
+                .stripQuality(linkName)
+            val host = link.first?.url
+                ?.substringAfter("://", "")
+                ?.substringBefore("/")
+                .orEmpty()
+            "|${stripped.ifBlank { host }}"
         } catch (keyError: Exception) {
             Log.e("KinoMerge", "group key failed: ${keyError.message}")
             null

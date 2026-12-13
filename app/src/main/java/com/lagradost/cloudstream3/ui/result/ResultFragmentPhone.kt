@@ -186,68 +186,6 @@ import kotlin.math.roundToInt
  * purple, 3 gold hits) so the text stays readable and never a rainbow;
  * matches are case-insensitive and whole-word.
  */
-fun kinoHighlightPlot(plot: String): SpannableString {
-    val spannable = SpannableString(plot)
-    if (plot.isBlank()) return spannable
-
-    data class Bucket(val words: List<String>, val color: Int, val cap: Int)
-    val buckets = listOf(
-        // red — plot-critical phrases
-        Bucket(
-            listOf(
-                "must", "forced to", "betray", "betrayal", "sacrifice", "sacrifices",
-                "revenge", "war", "battle", "save", "rescue", "kill", "killed",
-                "death", "dies", "danger", "threat", "secret", "mission", "fight", "hunt",
-                "chase", "escape", "destroy", "destroys", "reveals", "must choose"
-            ),
-            0xFFE50914.toInt(), 3
-        ),
-        // purple — unique concepts / twists
-        Bucket(
-            listOf(
-                "mysterious", "mystery", "ancient", "supernatural", "time travel",
-                "time-travel", "parallel", "dimension", "portal", "wormhole", "prophecy",
-                "cursed", "curse", "destiny", "dystopian", "apocalypse", "undead",
-                "haunted", "twist", "identity", "revealed to be", "discovers a", "superpower"
-            ),
-            0xFFA78BFA.toInt(), 3
-        ),
-        // gold — special details
-        Bucket(
-            listOf(
-                "legendary", "iconic", "award", "oscar", "masterpiece", "epic",
-                "first ever", "never-before", "record-breaking", "greatest",
-                "unforgettable", "visionary", "stunning"
-            ),
-            0xFFFBBF24.toInt(), 3
-        ),
-    )
-
-    val lower = plot.lowercase()
-    for (bucket in buckets) {
-        var hits = 0
-        for (word in bucket.words) {
-            if (hits >= bucket.cap) break
-            var from = 0
-            while (hits < bucket.cap) {
-                val idx = lower.indexOf(word, from)
-                if (idx < 0) break
-                spannable.setSpan(
-                    ForegroundColorSpan(bucket.color),
-                    idx, idx + word.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
-                )
-                spannable.setSpan(
-                    StyleSpan(Typeface.BOLD),
-                    idx, idx + word.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
-                )
-                hits++
-                from = idx + word.length
-            }
-        }
-    }
-    return spannable
-}
-
 fun cleanDetailTags(tags: List<String>?): List<String> {
     val regions = setOf(
         "us", "usa", "uk", "british", "american", "international", "indian",
@@ -1555,27 +1493,9 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
                     }
                 })
             */
-            resultBinding?.resultSubscribeInline?.setOnClickListener {
-                viewModel.toggleSubscriptionStatus(context) { newStatus: Boolean? ->
-                    if (newStatus == null) return@toggleSubscriptionStatus
-
-                    val message = if (newStatus) {
-                        // Kinda icky to have this here, but it works.
-                        SubscriptionWorkManager.enqueuePeriodicWork(context)
-                        R.string.subscription_new
-                    } else {
-                        R.string.subscription_deleted
-                    }
-
-                    val name = (viewModel.page.value as? Resource.Success)?.value?.title
-                        ?: com.lagradost.cloudstream3.utils.txt(R.string.no_data)
-                            .asStringNull(context) ?: ""
-                    showToast(
-                        com.lagradost.cloudstream3.utils.txt(message, name),
-                        Toast.LENGTH_SHORT
-                    )
-                }
-            }
+            // V86: the subscribe listener is REMOVED with its button (the
+            // bell square beside Download All) — Raj: "remove the subscribe
+            // button from anime and series".
             mediaRouteButton.apply {
                 val chromecastSupport = api?.hasChromecastSupport == true
                 alpha = if (chromecastSupport) 1f else 0.3f
@@ -1685,20 +1605,8 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
             }
         }
 
-        observeNullable(viewModel.subscribeStatus) { isSubscribed ->
-            // V33: the Subscribe bell is always offered on series pages (it used to be hidden until you were subscribed)
-            resultBinding?.resultSubscribeInline?.isVisible =
-                viewModel.getCurrentResponse()?.isMovie() != true
-            if (isSubscribed == null) return@observeNullable
-
-            val drawable = if (isSubscribed) {
-                R.drawable.ic_baseline_notifications_active_24
-            } else {
-                R.drawable.baseline_notifications_none_24
-            }
-
-            resultBinding?.resultSubscribeInline?.setImageResource(drawable)
-        }
+        // V86: the subscribeStatus observer is REMOVED with the button —
+        // there is no subscribe bell to reflect the status on any more.
 
         observeNullable(viewModel.episodes) { episodes ->
             resultBinding?.apply {
@@ -1910,14 +1818,12 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
 
                     var isExpanded = false
                     resultDescription.apply {
-                        // V84: the plot is SELECTIVELY COLORIZED cinema —
-                        // white body, red plot-points, purple twists, gold
-                        // details, bold only on the highlighted phrases
-                        // (Raj's design: "colors should guide the reader's
-                        // attention, not turn the description into a
-                        // rainbow" — the highlighter caps itself).
+                        // V86: the plot is PLAIN text — no color highlight
+                        // (Raj: "in details screen don't highlight
+                        // description with colour — just remove the
+                        // highlight colour").
                         val plotString = d.plotText.asStringNull(context) ?: ""
-                        text = kinoHighlightPlot(plotString)
+                        text = plotString
                         // V43: "More"/"Less" label — visible whenever the
                         // 3-line cap clips the plot, so it is clear text is
                         // missing; tapping it (or the text) toggles.
@@ -1959,9 +1865,8 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
                     resultTabs.isVisible = !isMovie
                     // V33: movies have no tabs, season pills or episode list
                     resultEpisodeContent.isVisible = !isMovie
-                    // V35: hide the whole subscribe square on movies (no empty box)
-                    resultSubscribeSquare.isVisible = !isMovie
-                    resultSubscribeInline.isVisible = !isMovie
+                    // V86: the subscribe square is REMOVED entirely — no
+                    // visibility writes for a view that no longer exists.
                     // V35: the season chips replace the legacy season pill
                     resultSeasonButton.isVisible = false
                     resultNextAiringHolder.isGone = d.nextAiringEpisode == null && d.nextAiringDate == null

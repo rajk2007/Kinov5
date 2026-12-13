@@ -571,25 +571,10 @@
                                     app:tint="@color/white" />
                             </FrameLayout>
 
-                            <!-- square 2: Subscribe bell (series only; hidden with its
-                                 wrapper on movies so no empty box remains) -->
-                            <FrameLayout
-                                android:id="@+id/result_subscribe_square"
-                                android:layout_width="52dp"
-                                android:layout_height="52dp"
-                                android:background="@drawable/bg_icon_square">
-
-                                <ImageView
-                                    android:id="@+id/result_subscribe_inline"
-                                    android:layout_width="match_parent"
-                                    android:layout_height="match_parent"
-                                    android:background="?android:attr/selectableItemBackgroundBorderless"
-                                    android:contentDescription="@string/subscribe_tooltip"
-                                    android:padding="14dp"
-                                    android:src="@drawable/baseline_notifications_none_24"
-                                    android:visibility="gone"
-                                    app:tint="@color/white" />
-                            </FrameLayout>
+                            <!-- V86: the subscribe square is REMOVED (Raj: "remove
+                                 the subscribe button from anime and series — it's
+                                 placed beside download all button"). Play and
+                                 Download remain the only action buttons. -->
                         </LinearLayout>
 
                         <!-- resume strip -->

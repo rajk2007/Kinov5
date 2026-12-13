@@ -426,8 +426,26 @@ fun DownloadOptionsSheet(
             // the probe's variants, then the link's OWN quality word
             // ("480p"/"720p" sibling names), then the static tag.
             val nameTier = parseKdesaQuality(link.name)
+            // V86: the language tab's WHOLE sibling set decides the Auto
+            // tier — the highest quality word across EVERY link of the
+            // selected language in this sheet, not just this row's own
+            // blanket tag (Raj: it STILL said "Auto (up to 1080p)" in
+            // every language because each sibling name carries the same
+            // 1080p tag while the tab's real best is lower). The probe's
+            // real heights cap the set value whenever ANY link of the
+            // sheet probed real variants.
+            val setTop = selectedLinks.mapNotNull { sibling ->
+                parseKdesaQuality(sibling.name)?.trimEnd('p')?.toIntOrNull()
+            }.maxOrNull()
+            val probeCap = probedQualities.values.flatten()
+                .filter { it.height > 0 }
+                .maxOfOrNull { it.height }
             val topTier = when {
                 probedTop != null -> Qualities.getStringByInt(heightToQualitiesInt(probedTop))
+                probeCap != null && setTop != null && setTop > probeCap ->
+                    Qualities.getStringByInt(heightToQualitiesInt(probeCap))
+                setTop != null -> "${setTop}p"
+                probeCap != null -> Qualities.getStringByInt(heightToQualitiesInt(probeCap))
                 nameTier != null -> nameTier
                 taggedTier != null -> taggedTier
                 else -> null

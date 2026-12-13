@@ -424,7 +424,16 @@ private fun tmdbMediaTypeFor(type: com.lagradost.cloudstream3.TvType?): String? 
     else -> null
 }
 
-suspend fun enrichKdesaFromTmdb(loadResponse: LoadResponse): LoadResponse {
+/**
+ * V86: fillMetaOnly — the second-chance pass after the bounded enrichment
+ * returned null. Only the missing META is filled (duration, age rating,
+ * tags, tagline); posters/cast/trailers are left alone so a slow page is
+ * never visually replaced late.
+ */
+suspend fun enrichKdesaFromTmdb(
+    loadResponse: LoadResponse,
+    fillMetaOnly: Boolean = false,
+): LoadResponse {
     // V62: no early return — the TMDB poster swap below must run on EVERY
     // load, even when the cast and trailers are already filled.
     val name = loadResponse.name.takeIf { it.isNotBlank() } ?: return loadResponse
@@ -451,7 +460,9 @@ suspend fun enrichKdesaFromTmdb(loadResponse: LoadResponse): LoadResponse {
         // Downloading / Downloaded / Continue Watching cards) and the
         // download requests. Search is NOT touched — provider posters stay
         // there so search stays fast.
-        enrichment.poster_path?.let { path ->
+        // V86: the meta-only pass touches nothing visual — the page that is
+        // already on screen keeps its posters, cast and trailers.
+        if (!fillMetaOnly) enrichment.poster_path?.let { path ->
             loadResponse.posterUrl = TMDBApi.IMAGE_BASE_URL + path
         }
         enrichment.backdrop_path?.let { path ->
@@ -500,8 +511,14 @@ suspend fun enrichKdesaFromTmdb(loadResponse: LoadResponse): LoadResponse {
         // provider sent none (HDHub4u movies have no duration, so the
         // runtime pill never showed; Raj asked for it on the details).
         if ((loadResponse.duration ?: 0) <= 0) {
-            val runtimeMinutes = enrichment.runtime
-                ?: enrichment.episode_run_time?.firstOrNull { it > 0 }
+            // V86: series first — episode_run_time leads for TvType series
+            // (a movie's `runtime` is 0/absent on tv objects), then the
+            // movie runtime, then the LONGEST episode run time. Raj:
+            // "sometimes few content doesn't show runtime" — the old
+            // order missed series whose `runtime` field was absent.
+            val runtimeMinutes = enrichment.episode_run_time?.firstOrNull { it > 0 }
+                ?: enrichment.runtime
+                ?: enrichment.episode_run_time?.maxOrNull()
             if (runtimeMinutes != null && runtimeMinutes > 0) {
                 loadResponse.duration = runtimeMinutes
             }
@@ -514,6 +531,11 @@ suspend fun enrichKdesaFromTmdb(loadResponse: LoadResponse): LoadResponse {
         // A→18+; US certs map straight (PG-13→16+, R→18+, PG/TV-PG→12+,
         // NC-17→18+, G/TV-G→all ages but the pill still says HD 12+ as
         // the floor). The provider's own contentRating stays the fallback.
+        // V86: an UNMAPPABLE certification ("Unrated", "16", "12A"...)
+        // no longer nulls the pill — it maps when possible and otherwise
+        // keeps the RAW text so the pill shows SOMETHING (Raj: "sometimes
+        // the age rated or whatever it says that HD 12+ or HD 18+..." —
+        // the pill sometimes went missing entirely).
         if (loadResponse.contentRating.isNullOrBlank()) {
             val certification = run {
                 val entries = enrichment.release_dates?.results.orEmpty()
@@ -524,7 +546,7 @@ suspend fun enrichKdesaFromTmdb(loadResponse: LoadResponse): LoadResponse {
                 val raw = pick("IN") ?: pick("US") ?: entries.firstOrNull()
                     ?.release_dates?.firstOrNull { !it.certification.isNullOrBlank() }
                     ?.certification?.trim()
-                raw?.let(::tmdbCertToAge)
+                raw?.let { tmdbCertToAge(it) ?: it }
             }
             if (certification != null) loadResponse.contentRating = certification
         }
@@ -2870,7 +2892,13 @@ class ResultViewModel2 : ViewModel() {
                 START_ACTION_RESUME_LATEST -> {
                     currentEpisodes[currentIndex]?.let { currentRange ->
                         for (ep in currentRange) {
-                            if (ep.getWatchProgress() > 0.9) continue
+                            // V86: the >90% SKIP is GONE — a nearly-finished
+                            // episode (5 minutes left, 1 second left) is still
+                            // the one to resume, and V86's getPos() seeks to
+                            // its real position. The old rule skipped past
+                            // it entirely, so the Continue Watching tap
+                            // fell through to nothing (and the episode
+                            // played from 0).
                             handleAction(
                                 EpisodeClickEvent(
                                     getPlayerAction(activity),
@@ -3047,9 +3075,19 @@ class ResultViewModel2 : ViewModel() {
                     // the fallback, never the default). AniPm is untouched —
                     // it ships its own cast and trailers.
                     val hdhub4uEnrich = if (api.name.contains("hdhub4u", true) || api.name.contains("anipm", true)) {
-                        withTimeoutOrNull(12_000L) {
+                        val bounded = withTimeoutOrNull(12_000L) {
                             runCatching { enrichKdesaFromTmdb(data.value) }.getOrNull()
                         }
+                        // V86: when the bounded pass returned NULL (TMDB slow
+                        // or dead at that moment), try ONCE more without the
+                        // cap and fill ONLY the missing meta (duration, age,
+                        // tags) — never re-wait 12s, never block the page on
+                        // a second failure. (Raj: "sometimes few content
+                        // doesn't show runtime" — the silent null was the
+	                    // reason.)
+	                    bounded ?: runCatching {
+	                        enrichKdesaFromTmdb(data.value, fillMetaOnly = true)
+	                    }.getOrNull()
                     } else {
                         null
                     }
