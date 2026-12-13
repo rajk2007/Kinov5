@@ -273,11 +273,13 @@ private fun HeroBanner(
     // 2:3 portrait poster at 68% of the screen width — so the banner is
     // "a little smaller" than the old full-bleed 50% slab, and every page
     // is one ORIGINAL portrait poster on a big-rounded card.
-    val posterCardWidthFraction = 0.68f
+    val posterCardWidthFraction = 0.78f
     val cardWidth = (LocalConfiguration.current.screenWidthDp * posterCardWidthFraction).dp
-    // each side keeps this much of the neighbours visible — the previous
-    // poster peeks on the left, the upcoming on the right
-    val sidePeek = (LocalConfiguration.current.screenWidthDp * 0.16f).dp
+    // V84: the peek SHRINKS with the bigger card (Raj: "make the auto
+    // scroll header little bigger so right and left side upcoming and
+    // previous movie doesn't get much space") — 68%→78% card, 16%→11%
+    // side peek, so the neighbours barely cover the sides.
+    val sidePeek = (LocalConfiguration.current.screenWidthDp * 0.11f).dp
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -366,7 +368,7 @@ private fun HeroBanner(
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
                     .padding(horizontal = sidePeek + 8.dp)
-                    .padding(bottom = 8.dp),
+                    .padding(bottom = 5.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
@@ -669,7 +671,7 @@ private fun LoadingHome() {
         ) {
             Box(
                 modifier = Modifier
-                    .fillMaxWidth(0.68f)
+                    .fillMaxWidth(0.78f)
                     .aspectRatio(2f / 3f)
                     .clip(RoundedCornerShape(24.dp))
                     .background(bone)

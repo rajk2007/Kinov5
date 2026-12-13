@@ -150,6 +150,11 @@ import com.lagradost.cloudstream3.utils.downloader.VideoDownloadManager
 import com.lagradost.cloudstream3.utils.getImageFromDrawable
 import com.lagradost.cloudstream3.utils.setText
 import com.lagradost.cloudstream3.utils.setTextHtml
+import android.text.SpannableString
+import android.text.Spanned
+import android.text.style.ForegroundColorSpan
+import android.text.style.StyleSpan
+import android.graphics.Typeface
 import com.lagradost.cloudstream3.utils.txt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -170,6 +175,79 @@ import kotlin.math.roundToInt
  * user gets "Sci-Fi", not "Sci-Fi Movies") and drop country or region
  * lists entirely ("US Movies" is not a genre).
  */
+/**
+ * V84: KINO's description HIGHLIGHTER. Raj's design logic:
+ *  - white/near-white: normal story text (the TextView's own color)
+ *  - RED (#E50914): important plot points and standout phrases
+ *  - PURPLE (#A78BFA): unique story concepts or twists
+ *  - GOLD (#FBBF24): special details worth noticing
+ *  - bold on the highlighted phrases ONLY, never whole paragraphs
+ * The engine is CURATED-WORD driven with per-color caps (max 3 red, 3
+ * purple, 3 gold hits) so the text stays readable and never a rainbow;
+ * matches are case-insensitive and whole-word.
+ */
+fun kinoHighlightPlot(plot: String): SpannableString {
+    val spannable = SpannableString(plot)
+    if (plot.isBlank()) return spannable
+
+    data class Bucket(val words: List<String>, val color: Int, val cap: Int)
+    val buckets = listOf(
+        // red — plot-critical phrases
+        Bucket(
+            listOf(
+                "must", "forced to", "betray", "betrayal", "sacrifice", "sacrifices",
+                "revenge", "war", "battle", "save", "rescue", "kill", "killed",
+                "death", "dies", "danger", "threat", "secret", "mission", "fight", "hunt",
+                "chase", "escape", "destroy", "destroys", "reveals", "must choose"
+            ),
+            0xFFE50914.toInt(), 3
+        ),
+        // purple — unique concepts / twists
+        Bucket(
+            listOf(
+                "mysterious", "mystery", "ancient", "supernatural", "time travel",
+                "time-travel", "parallel", "dimension", "portal", "wormhole", "prophecy",
+                "cursed", "curse", "destiny", "dystopian", "apocalypse", "undead",
+                "haunted", "twist", "identity", "revealed to be", "discovers a", "superpower"
+            ),
+            0xFFA78BFA.toInt(), 3
+        ),
+        // gold — special details
+        Bucket(
+            listOf(
+                "legendary", "iconic", "award", "oscar", "masterpiece", "epic",
+                "first ever", "never-before", "record-breaking", "greatest",
+                "unforgettable", "visionary", "stunning"
+            ),
+            0xFFFBBF24.toInt(), 3
+        ),
+    )
+
+    val lower = plot.lowercase()
+    for (bucket in buckets) {
+        var hits = 0
+        for (word in bucket.words) {
+            if (hits >= bucket.cap) break
+            var from = 0
+            while (hits < bucket.cap) {
+                val idx = lower.indexOf(word, from)
+                if (idx < 0) break
+                spannable.setSpan(
+                    ForegroundColorSpan(bucket.color),
+                    idx, idx + word.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+                )
+                spannable.setSpan(
+                    StyleSpan(Typeface.BOLD),
+                    idx, idx + word.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+                )
+                hits++
+                from = idx + word.length
+            }
+        }
+    }
+    return spannable
+}
+
 fun cleanDetailTags(tags: List<String>?): List<String> {
     val regions = setOf(
         "us", "usa", "uk", "british", "american", "international", "indian",
@@ -1209,9 +1287,8 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
             view?.context?.openBrowser(url)
         }
 
-        resultBinding?.resultMetaSite?.setOnClickListener {
-            view?.context?.openBrowser(url)
-        }
+        // V84: the HDHub4u/source pill is gone from the design, so its
+        // click listener goes with it.
     }
 
     private fun reloadViewModel(forceReload: Boolean) {
@@ -1772,20 +1849,24 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
                     resultInfo.setText(d.metaText)
                     resultNoEpisodes.setText(d.noEpisodesFoundText)
                     resultTitle.setText(d.titleText)
-                    resultMetaSite.setText(d.apiName)
-                    resultMetaType.setText(d.typeText)
                     resultMetaYear.setText(d.yearText)
                     resultMetaDuration.setText(d.durationText)
                     resultMetaRating.setText(d.ratingText)
                     resultMetaStatus.setText(d.onGoingText)
-                    resultMetaContentRating.setText(d.contentRatingText)
+                    // V84: the HD age pill — the enrichment mapped TMDB's
+                    // certification to "12+"/"16+"/"18+", shown as "HD 16+".
+                    val ageText = d.contentRatingText?.asStringNull(root.context)
+                    resultMetaAge.text = ageText?.let { if (it.startsWith("HD", true)) it else "HD $it" }
+                    resultMetaAge.isGone = ageText.isNullOrBlank()
                     // V33: empty meta pills must not leave gaps
-                    resultMetaSite.isGone = d.apiName.asStringNull(root.context).isNullOrBlank()
-                    resultMetaType.isGone = d.typeText.asStringNull(root.context).isNullOrBlank()
                     resultMetaYear.isGone = d.yearText == null
                     resultMetaRating.isGone = d.ratingText == null
                     resultMetaStatus.isGone = d.onGoingText == null
                     resultMetaDuration.isGone = d.durationText == null
+                    // V84: the tagline quote card above the description.
+                    val taglineText = d.taglineText?.asStringNull(root.context)
+                    resultTaglineQuote.text = taglineText?.let { "“$it”" } ?: ""
+                    resultTaglineQuote.isGone = taglineText.isNullOrBlank()
                     resultCastText.setText(d.actorsText)
                     resultNextAiring.setText(d.nextAiringEpisode)
                     resultNextAiringTime.setText(d.nextAiringDate)
@@ -1829,7 +1910,14 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
 
                     var isExpanded = false
                     resultDescription.apply {
-                        setTextHtml(d.plotText)
+                        // V84: the plot is SELECTIVELY COLORIZED cinema —
+                        // white body, red plot-points, purple twists, gold
+                        // details, bold only on the highlighted phrases
+                        // (Raj's design: "colors should guide the reader's
+                        // attention, not turn the description into a
+                        // rainbow" — the highlighter caps itself).
+                        val plotString = d.plotText.asStringNull(context) ?: ""
+                        text = kinoHighlightPlot(plotString)
                         // V43: "More"/"Less" label — visible whenever the
                         // 3-line cap clips the plot, so it is clear text is
                         // missing; tapping it (or the text) toggles.

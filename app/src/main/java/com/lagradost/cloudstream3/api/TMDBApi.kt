@@ -72,7 +72,10 @@ interface TMDBApi {
         @Path(value = "type", encoded = true) type: String,
         @Path(value = "id", encoded = true) id: Int,
         @Query("api_key") apiKey: String,
-        @Query("append_to_response") appendToResponse: String = "credits,videos"
+        // V84: release_dates joins the append so the details can show the
+        // real age rating (Raj: "HD 16+ / HD 18+ / HD 12+ whatever the
+        // movie would be").
+        @Query("append_to_response") appendToResponse: String = "credits,videos,release_dates"
     ): TmdbEnrichResponse
 
     @GET("discover/tv")
@@ -142,6 +145,27 @@ data class TmdbEnrichResponse(
     // enrichment can fill a movie's tags (HDHub4u movies have NO genre
     // tags, which left "More Like This" with zero genres to match).
     val genres: List<TmdbEnrichGenre>? = null,
+    // V84: runtime (minutes) for the meta chip, the tagline for the
+    // description's quote card, and release_dates for the age rating.
+    val runtime: Int? = null,
+    val episode_run_time: List<Int>? = null,
+    val tagline: String? = null,
+    val release_dates: TmdbEnrichReleaseDates? = null,
+)
+
+/** V84: /release_dates shape — results[] holds per-country lists. */
+data class TmdbEnrichReleaseDates(
+    val results: List<TmdbEnrichReleaseDateResult>? = null
+)
+
+data class TmdbEnrichReleaseDateResult(
+    val iso_3166_1: String? = null,
+    val release_dates: List<TmdbEnrichReleaseDateEntry>? = null
+)
+
+data class TmdbEnrichReleaseDateEntry(
+    val certification: String? = null,
+    val type: Int? = null
 )
 
 data class TmdbEnrichGenre(val id: Int? = null, val name: String? = null)

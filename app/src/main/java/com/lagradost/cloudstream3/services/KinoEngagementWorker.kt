@@ -177,9 +177,12 @@ class KinoEngagementWorker(context: Context, workerParams: WorkerParameters) :
 
             val title = pick.displayTitle()
             val posterUrl = pick.poster_path?.let { TMDBApi.IMAGE_BASE_URL + it }
-            val message = when ((0..1).random()) {
-                0 -> "\"$title\" is trending right now — see what the hype is about."
-                else -> "Everyone is watching \"$title\" tonight. Don't miss out."
+            // V84: the copy follows the notification-card reference — a
+            // "Watch X" title line and a one-sentence hook (Raj's mockup:
+            // "Watch Ramayana — It's now trending on KINO...").
+            val (notifTitle, message) = when ((0..1).random()) {
+                0 -> "Watch $title" to "It's now trending on KINO. Don't miss this one!"
+                else -> "Everyone's Watching $title" to "Join millions and experience it on KINO."
             }
 
             applicationContext.createNotificationChannel(
@@ -195,7 +198,7 @@ class KinoEngagementWorker(context: Context, workerParams: WorkerParameters) :
 
             val notification = NotificationCompat.Builder(applicationContext, KINO_ENGAGEMENT_CHANNEL_ID)
                 .setSmallIcon(R.drawable.ic_cloudstream_monochrome_big)
-                .setContentTitle(applicationContext.getString(R.string.app_name))
+                .setContentTitle(notifTitle)
                 .setContentText(message)
                 .setStyle(NotificationCompat.BigTextStyle().bigText(message))
                 .setContentIntent(pendingIntent)
@@ -213,7 +216,7 @@ class KinoEngagementWorker(context: Context, workerParams: WorkerParameters) :
 
             // the same message lands in the in-app center under the bell
             KinoNotificationCenter.add(
-                title = applicationContext.getString(R.string.app_name),
+                title = notifTitle,
                 message = message,
                 posterUrl = posterUrl,
                 kind = "engagement"

@@ -1782,6 +1782,9 @@ interface LoadResponse {
 
     var logoUrl: String?
     var contentRating: String?
+    // V84: the tagline — the memorable one-liner TMDB carries, shown on
+    // the details page's quote card above the description.
+    var tagline: String?
 
     var uniqueUrl: String
 
@@ -2236,6 +2239,7 @@ constructor(
     override var backgroundPosterUrl: String? = null,
     override var logoUrl: String? = null,
     override var contentRating: String? = null,
+    override var tagline: String? = null,
     override var uniqueUrl: String = url
 ) : LoadResponse
 
@@ -2297,6 +2301,7 @@ constructor(
     override var backgroundPosterUrl: String? = null,
     override var logoUrl: String? = null,
     override var contentRating: String? = null,
+    override var tagline: String? = null,
     override var uniqueUrl: String = url
 ) : LoadResponse, EpisodeResponse {
 
@@ -2383,6 +2388,7 @@ constructor(
     override var backgroundPosterUrl: String? = null,
     override var logoUrl: String? = null,
     override var contentRating: String? = null,
+    override var tagline: String? = null,
     override var uniqueUrl: String = url
 ) : LoadResponse
 
@@ -2432,6 +2438,7 @@ constructor(
     override var backgroundPosterUrl: String? = null,
     override var logoUrl: String? = null,
     override var contentRating: String? = null,
+    override var tagline: String? = null,
     override var uniqueUrl: String = url
 ) : LoadResponse
 
@@ -2642,6 +2649,7 @@ constructor(
     override var backgroundPosterUrl: String? = null,
     override var logoUrl: String? = null,
     override var contentRating: String? = null,
+    override var tagline: String? = null,
     override var uniqueUrl: String = url
 ) : LoadResponse, EpisodeResponse {
     override fun getLatestEpisodes(): Map<DubStatus, Int?> {

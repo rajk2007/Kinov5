@@ -186,6 +186,8 @@ data class ResultData(
     val apiName: UiText,
     val ratingText: UiText?,
     val contentRatingText: UiText?,
+    // V84: the TMDB tagline for the quote card above the description.
+    val taglineText: UiText?,
     val vpnText: UiText?,
     val metaText: UiText?,
     val durationText: UiText?,
@@ -309,6 +311,7 @@ fun LoadResponse.toResultData(repo: APIRepository): ResultData {
             if (plot.isNullOrBlank()) txt(if (this is TorrentLoadResponse) R.string.torrent_no_plot else R.string.normal_no_plot) else txt(
                 plot!!
             ),
+        taglineText = tagline?.takeIf { it.isNotBlank() }?.let { txt(it) },
         backgroundPosterUrl = backgroundPosterUrl,
         logoUrl = logoUrl,
         title = name,
@@ -387,6 +390,27 @@ fun LoadResponse.getId(): Int {
  * the first matching result, and only then fetch cast + videos. This is what
  * lights up the cast row (V33) and the trailer play button (V39).
  */
+/** V84: a raw TMDB certification becomes the age number KINO shows. */
+fun tmdbCertToAge(cert: String): String? {
+    val c = cert.trim().uppercase()
+    return when {
+        // Indian ratings
+        c == "U" -> "12+"
+        c == "UA" || c == "U/A" -> "16+"
+        c == "A" -> "18+"
+        // US ratings
+        c == "G" || c == "TV-G" || c == "TV-Y" -> "12+"
+        c == "PG" || c == "TV-PG" || c == "TV-Y7" -> "12+"
+        c == "PG-13" || c == "TV-14" -> "16+"
+        c == "R" || c == "TV-MA" || c == "NC-17" -> "18+"
+        // Already an age ("16+", "18")
+        Regex("""^\d{1,2}\+$""").matches(c) -> c
+        // Bare numbers like "16" or "18"
+        Regex("""^\d{1,2}$""").matches(c) -> "${c}+"
+        else -> null
+    }
+}
+
 private fun tmdbMediaTypeFor(type: com.lagradost.cloudstream3.TvType?): String? = when (type) {
     com.lagradost.cloudstream3.TvType.Movie,
     com.lagradost.cloudstream3.TvType.AnimeMovie -> "movie"
@@ -470,6 +494,46 @@ suspend fun enrichKdesaFromTmdb(loadResponse: LoadResponse): LoadResponse {
                         trailerUrl = "https://www.youtube.com/watch?v=${video.key}",
                     )
                 }
+        }
+
+        // V84: runtime — TMDB's runtime fills the meta chip when the
+        // provider sent none (HDHub4u movies have no duration, so the
+        // runtime pill never showed; Raj asked for it on the details).
+        if ((loadResponse.duration ?: 0) <= 0) {
+            val runtimeMinutes = enrichment.runtime
+                ?: enrichment.episode_run_time?.firstOrNull { it > 0 }
+            if (runtimeMinutes != null && runtimeMinutes > 0) {
+                loadResponse.duration = runtimeMinutes
+            }
+        }
+
+        // V84: the age rating — "HD 16+" / "HD 18+" / "HD 12+" (Raj: "add
+        // HD 16+ or HD 18+ or HD 12+ whatever the movie would be"). TMDB's
+        // release_dates carries the certification; IN is preferred, then
+        // US, then any. Indian certs map to the age form: U→12+, UA→16+,
+        // A→18+; US certs map straight (PG-13→16+, R→18+, PG/TV-PG→12+,
+        // NC-17→18+, G/TV-G→all ages but the pill still says HD 12+ as
+        // the floor). The provider's own contentRating stays the fallback.
+        if (loadResponse.contentRating.isNullOrBlank()) {
+            val certification = run {
+                val entries = enrichment.release_dates?.results.orEmpty()
+                fun pick(country: String?) =
+                    entries.firstOrNull { it.iso_3166_1.equals(country, true) }
+                        ?.release_dates?.firstOrNull { !it.certification.isNullOrBlank() }
+                        ?.certification?.trim()
+                val raw = pick("IN") ?: pick("US") ?: entries.firstOrNull()
+                    ?.release_dates?.firstOrNull { !it.certification.isNullOrBlank() }
+                    ?.certification?.trim()
+                raw?.let(::tmdbCertToAge)
+            }
+            if (certification != null) loadResponse.contentRating = certification
+        }
+
+        // V84: the tagline for the description's quote card.
+        if (loadResponse.tagline.isNullOrBlank()) {
+            enrichment.tagline?.takeIf { it.isNotBlank() }?.let {
+                loadResponse.tagline = it.trim()
+            }
         }
 
         // V80: fill the genre tags when the provider sent none — HDHub4u
@@ -2857,6 +2921,7 @@ class ResultViewModel2 : ViewModel() {
         override var backgroundPosterUrl: String? = null,
         override var logoUrl: String? = null,
         override var contentRating: String? = null,
+        override var tagline: String? = null,
         override var uniqueUrl: String = url,
         val id: Int?,
     ) : LoadResponse

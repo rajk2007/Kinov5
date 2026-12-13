@@ -326,21 +326,19 @@
                             android:id="@+id/result_meta_duration"
                             style="@style/KinoMetaText"
                             android:layout_marginEnd="8dp"
-                            tools:text="169min" />
+                            tools:text="2h 49m" />
 
+                        <!-- V84: the HD age-rating pill (Raj: "add HD 16+
+                             or HD 18+ or HD 12+ whatever the movie would
+                             be"). The old hidden MaterialButton stays for
+                             compatibility; this plain pill is the one that
+                             shows. -->
                         <TextView
-                            android:id="@+id/result_meta_site"
+                            android:id="@+id/result_meta_age"
                             style="@style/KinoMetaText"
                             android:layout_marginEnd="8dp"
-                            android:background="?android:attr/selectableItemBackground"
-                            android:textColor="#C4B5FD"
-                            tools:text="Vidsrc" />
-
-                        <TextView
-                            android:id="@+id/result_meta_type"
-                            style="@style/KinoMetaText"
-                            android:layout_marginEnd="8dp"
-                            tools:text="Movie" />
+                            android:textColor="#FBBF24"
+                            tools:text="HD 16+" />
                     </com.lagradost.cloudstream3.widget.FlowLayout>
 
                     <TextView
@@ -366,18 +364,40 @@
                         app:chipSpacingHorizontal="8dp"
                         app:chipSpacingVertical="8dp" />
 
-                    <!-- V43: bold + italic plot, a "More" label when the
-                         3-line cap clips it, and cast directly under it -->
+                    <!-- V84: the plot is CINEMA TEXT — a tagline quote
+                         card (red bar + italic white line, only when TMDB
+                         sent a tagline) sits above a regular-weight white
+                         description. The whole-paragraph bold+italic wall
+                         is gone; color spans (red plot-points, purple
+                         twists, gold details) are applied in code by
+                         KinoPlotHighlighter, so the XML stays plain. -->
+                    <TextView
+                        android:id="@+id/result_tagline_quote"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="14dp"
+                        android:background="@drawable/bg_tagline_quote"
+                        android:paddingStart="14dp"
+                        android:paddingEnd="12dp"
+                        android:paddingTop="10dp"
+                        android:paddingBottom="10dp"
+                        android:textColor="#FFFFFF"
+                        android:textSize="13.5sp"
+                        android:textStyle="italic"
+                        android:visibility="gone"
+                        tools:text="Beyond the horizon, hope runs deep."
+                        tools:visibility="visible" />
+
                     <TextView
                         android:id="@+id/result_description"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="12dp"
                         android:ellipsize="end"
+                        android:lineSpacingExtra="3dp"
                         android:maxLines="3"
                         android:textColor="#D4D4D8"
                         android:textSize="14sp"
-                        android:textStyle="bold|italic"
                         tools:text="The adventures of a group of explorers who make use of a newly discovered wormhole to surpass the limitations on human space travel and conquer the vast distances involved in an interstellar voyage." />
 
                     <TextView

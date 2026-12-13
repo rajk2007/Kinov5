@@ -19,21 +19,24 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
@@ -43,14 +46,12 @@ import com.lagradost.cloudstream3.R
 import com.lagradost.cloudstream3.services.KinoNotificationCenter
 
 /**
- * V83: the in-app NOTIFICATION CENTER — the bell's panel. A Kino-black
- * bottom sheet over a scrim: "Notifications" title bar with a red
- * "Mark all read", then the list newest-first (episode drops for
- * subscribed anime + the twice-daily TMDB buzz), each row a small poster,
- * a red unread dot, the title, the message, and a relative timestamp.
- * A tap on a row marks it read; a tap on the scrim dismisses. Taps on the
- * panel itself are consumed so they do not fall through to the scrim.
- * The panel is dumb — the fragment feeds the items and the callbacks.
+ * V84: the notification center becomes the reference's CARD design —
+ * one charcoal rounded card per notification (poster thumb, red unread
+ * dot, colored badge pill, title, message, time, chevron), read cards
+ * dimmed, filter chips with unread counts, Latest/Earlier sections, the
+ * subtitle header. Still a Kino-black bottom sheet; a tap on a card
+ * marks it read, "Mark all read" clears the dots, the scrim dismisses.
  */
 @Composable
 fun KinoNotificationsCenter(
@@ -61,6 +62,26 @@ fun KinoNotificationsCenter(
     val KinoBackground = Color(0xFF08090C)
     val KinoSurface = Color(0xFF14161C)
     val KinoRed = Color(0xFFE50914)
+    val KinoPurple = Color(0xFF8B5CF6)
+    val KinoGold = Color(0xFF9E9EA6)
+
+    var filter by remember { mutableStateOf("all") }
+    val filtered = remember(items, filter) {
+        when (filter) {
+            "trending" -> items.filter { it.kind == "engagement" }
+            "episodes" -> items.filter { it.kind == "episode" }
+            else -> items
+        }
+    }
+    val latest = filtered.filter { System.currentTimeMillis() - it.timestamp < 24 * 60 * 60 * 1000L }
+    val earlier = filtered.filter { System.currentTimeMillis() - it.timestamp >= 24 * 60 * 60 * 1000L }
+    val unreadByFilter = remember(items) {
+        mapOf(
+            "all" to items.count { !it.read },
+            "trending" to items.count { !it.read && it.kind == "engagement" },
+            "episodes" to items.count { !it.read && it.kind == "episode" },
+        )
+    }
 
     Box(
         modifier = Modifier
@@ -72,50 +93,108 @@ fun KinoNotificationsCenter(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .fillMaxHeight(0.62f)
+                .fillMaxHeight(0.68f)
                 .clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
                 .background(KinoBackground)
-                // consume taps on the panel so they never reach the scrim
                 .clickable(
                     interactionSource = androidx.compose.foundation.interaction.MutableInteractionSource(),
                     indication = null
                 ) { }
         ) {
-            // title bar
+            // header: title + subtitle, Mark all read
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .padding(top = 16.dp, bottom = 10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        "Notifications",
+                        color = Color.White,
+                        fontSize = 20.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    if (items.any { !it.read }) {
+                        Text(
+                            "Mark all read",
+                            color = KinoRed,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.clickable {
+                                KinoNotificationCenter.markAllRead()
+                                onDismiss()
+                            }
+                        )
+                    }
+                }
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    "Stay updated with the latest from KINO",
+                    color = Color.White.copy(alpha = 0.45f),
+                    fontSize = 12.5.sp
+                )
+            }
+
+            // filter chips: All / Trending / Episodes with unread counts
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                    .padding(horizontal = 20.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Text(
-                    "Notifications",
-                    color = Color.White,
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.Bold
-                )
-                if (items.isNotEmpty()) {
-                    Text(
-                        "Mark all read",
-                        color = KinoRed,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.clickable {
-                            KinoNotificationCenter.markAllRead()
-                            onDismiss()
+                listOf(
+                    "all" to "All",
+                    "trending" to "Trending",
+                    "episodes" to "Episodes",
+                ).forEach { (key, label) ->
+                    val active = filter == key
+                    val count = unreadByFilter[key] ?: 0
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(
+                                if (active) KinoRed.copy(alpha = 0.18f)
+                                else KinoSurface
+                            )
+                            .clickable { filter = key }
+                            .padding(horizontal = 12.dp, vertical = 7.dp)
+                    ) {
+                        Text(
+                            label,
+                            color = if (active) KinoRed else Color.White.copy(alpha = 0.7f),
+                            fontSize = 12.5.sp,
+                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal
+                        )
+                        if (count > 0) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(
+                                        if (active) KinoRed else KinoRed.copy(alpha = 0.75f)
+                                    )
+                                    .padding(horizontal = 5.dp, vertical = 1.dp)
+                            ) {
+                                Text(
+                                    if (count > 99) "99+" else count.toString(),
+                                    color = Color.White,
+                                    fontSize = 9.5.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
                         }
-                    )
+                    }
                 }
             }
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(1.dp)
-                    .background(Color.White.copy(alpha = 0.08f))
-            )
+
             if (items.isEmpty()) {
-                // the empty state: a bell and a friendly line
+                // empty state
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
@@ -147,89 +226,161 @@ fun KinoNotificationsCenter(
                     modifier = Modifier
                         .fillMaxSize()
                         .navigationBarsPadding(),
-                    contentPadding = PaddingValues(bottom = 96.dp)
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 96.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    items(items, key = { it.id }) { item ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { onMarkRead(item.id) }
-                                .padding(horizontal = 20.dp, vertical = 10.dp),
-                            horizontalArrangement = Arrangement.spacedBy(14.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            // poster or placeholder slab
-                            Box(
-                                modifier = Modifier
-                                    .width(46.dp)
-                                    .aspectRatio(2f / 3f)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(
-                                        if (item.read) KinoSurface.copy(alpha = 0.5f) else KinoSurface
-                                    )
-                            ) {
-                                item.posterUrl?.let { url ->
-                                    AsyncImage(
-                                        model = ImageRequest.Builder(LocalContext.current)
-                                            .data(url)
-                                            .crossfade(true)
-                                            .build(),
-                                        contentDescription = null,
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier.fillMaxSize()
-                                    )
-                                }
-                            }
-                            Column(
-                                modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(3.dp)
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    if (!item.read) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(7.dp)
-                                                .clip(RoundedCornerShape(4.dp))
-                                                .background(KinoRed)
-                                        )
-                                    }
-                                    Text(
-                                        item.title,
-                                        color = if (item.read) {
-                                            Color.White.copy(alpha = 0.55f)
-                                        } else Color.White,
-                                        fontSize = 14.sp,
-                                        fontWeight = if (item.read) FontWeight.Normal else FontWeight.SemiBold,
-                                        maxLines = 1
-                                    )
-                                }
-                                Text(
-                                    item.message,
-                                    color = Color.White.copy(alpha = if (item.read) 0.4f else 0.7f),
-                                    fontSize = 12.5.sp,
-                                    maxLines = 2
-                                )
-                                Text(
-                                    formatNotificationTime(item.timestamp),
-                                    color = Color.White.copy(alpha = 0.3f),
-                                    fontSize = 11.sp
-                                )
+                    if (latest.isNotEmpty()) {
+                        item {
+                            Text(
+                                "Latest",
+                                color = Color.White.copy(alpha = 0.55f),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                        items(latest, key = { it.id }) { item ->
+                            KinoNotificationCard(item, KinoSurface, KinoRed, KinoPurple, KinoGold) {
+                                onMarkRead(item.id)
                             }
                         }
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(start = 80.dp)
-                                .height(1.dp)
-                                .background(Color.White.copy(alpha = 0.05f))
-                        )
+                    }
+                    if (earlier.isNotEmpty()) {
+                        item {
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                "Earlier",
+                                color = Color.White.copy(alpha = 0.55f),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                        items(earlier, key = { it.id }) { item ->
+                            KinoNotificationCard(item, KinoSurface, KinoRed, KinoPurple, KinoGold) {
+                                onMarkRead(item.id)
+                            }
+                        }
                     }
                 }
             }
         }
+    }
+}
+
+/**
+ * V84: one notification CARD — the reference design. Charcoal slab with
+ * 16dp corners; 64dp poster with 12dp corners; a red unread dot at the
+ * left edge; a colored badge pill (Trending = red tint, Episodes =
+ * purple tint, News/info = gray) before the title; the message and a
+ * relative time under; a chevron on the right. Read cards dim to 55%.
+ */
+@Composable
+private fun KinoNotificationCard(
+    item: KinoNotificationCenter.KinoNotification,
+    surface: Color,
+    red: Color,
+    purple: Color,
+    gray: Color,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .alpha(if (item.read) 0.55f else 1f)
+            .clip(RoundedCornerShape(16.dp))
+            .background(surface)
+            .clickable { onClick() }
+            .padding(horizontal = 12.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        // unread dot at the left edge
+        Box(modifier = Modifier.width(6.dp)) {
+            if (!item.read) {
+                Box(
+                    modifier = Modifier
+                        .size(6.dp)
+                        .clip(RoundedCornerShape(3.dp))
+                        .background(red)
+                )
+            }
+        }
+        Spacer(Modifier.width(8.dp))
+        // poster thumb
+        Box(
+            modifier = Modifier
+                .width(52.dp)
+                .aspectRatio(2f / 3f)
+                .clip(RoundedCornerShape(12.dp))
+                .background(surface.copy(alpha = 0.5f))
+        ) {
+            item.posterUrl?.let { url ->
+                AsyncImage(
+                    model = ImageRequest.Builder(LocalContext.current)
+                        .data(url)
+                        .crossfade(true)
+                        .build(),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+        }
+        Spacer(Modifier.width(12.dp))
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                // badge pill by kind
+                val (badgeLabel, badgeColor) = when (item.kind) {
+                    "engagement" -> "🔥 Trending" to red
+                    "episode" -> "✓ Episodes" to purple
+                    else -> "📣 News" to gray
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(badgeColor.copy(alpha = 0.18f))
+                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                ) {
+                    Text(
+                        badgeLabel,
+                        color = badgeColor,
+                        fontSize = 9.5.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+            Text(
+                item.title,
+                color = Color.White,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                item.message,
+                color = Color.White.copy(alpha = 0.65f),
+                fontSize = 12.sp,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                formatNotificationTime(item.timestamp),
+                color = Color.White.copy(alpha = 0.35f),
+                fontSize = 10.5.sp
+            )
+        }
+        Spacer(Modifier.width(8.dp))
+        Icon(
+            painterResource(R.drawable.ic_baseline_keyboard_arrow_right_24),
+            contentDescription = null,
+            tint = Color.White.copy(alpha = 0.3f),
+            modifier = Modifier.size(18.dp)
+        )
     }
 }
 

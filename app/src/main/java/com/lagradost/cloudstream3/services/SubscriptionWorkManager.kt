@@ -240,12 +240,11 @@ class SubscriptionWorkManager(val context: Context, workerParams: WorkerParamete
                         // message (Raj: "they can see the same message also
                         // in notification").
                         KinoNotificationCenter.add(
-                            title = savedData.name,
-                            message = txt(
-                                R.string.subscription_episode_released,
-                                latestEpisode,
-                                savedData.name
-                            ).asString(context),
+                            // V84: "Black Clover – New Episode!" style title
+                            // (the reference card), the episode number in
+                            // the message.
+                            title = "${savedData.name} – New Episode!",
+                            message = "Episode $latestEpisode is now available. Watch now!",
                             posterUrl = savedData.posterUrl,
                             deepLinkUrl = savedData.url,
                             apiName = api.name,

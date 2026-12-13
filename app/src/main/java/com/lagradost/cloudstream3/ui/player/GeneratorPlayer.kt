@@ -175,6 +175,13 @@ class GeneratorPlayer : FullScreenPlayer() {
     private lateinit var sync: SyncViewModel
 
     private var currentSelectedLink: Pair<ExtractorLink?, ExtractorUri?>? = null
+
+    /** V84: tiny shared flag so updatePlayerInfo never blanks the
+     *  selected-source line that showSelectedSourceLine just wrote. */
+    private object KinoSourceLineState {
+        @Volatile
+        var isSet: Boolean = false
+    }
     /** V68: the source-group key of the link being played (see SourceGroups). */
     private var currentSelectedGroupKey: String? = null
     private var currentSelectedSubtitles: SubtitleData? = null
@@ -626,6 +633,9 @@ class GeneratorPlayer : FullScreenPlayer() {
         //  setEpisodes(viewModel.getAllMeta() ?: emptyList())
         setPlayerDimen(null)
         setTitle()
+        // V84: every link load (mirror swap, sibling quality swap) refreshes
+        // the selected provider·language·quality line.
+        showSelectedSourceLine(link)
         if (!sameEpisode)
             hasRequestedStamps = false
 
@@ -1379,6 +1389,61 @@ class GeneratorPlayer : FullScreenPlayer() {
         }
         loadLink(links.first(), false)
         showPlayerMetadata()
+        // V84: SHOW WHAT'S SELECTED (Raj: "when I play any movie for
+        // first time it doesn't show which provider, language and quality
+        // is selected"). A line under the title names the chosen
+        // provider · language · quality from the ACTUAL link the player
+        // started on — visible for every play, not just when the
+        // "show media info" setting is on.
+        showSelectedSourceLine(links.first())
+    }
+
+    /**
+     * V84: "HDHub4u · Hindi · 1080p" under the player title. Provider =
+     * the response's apiName; language = the link name's language
+     * (displayLinkName), falling back to the preferred-audio hint when
+     * the link carries none; quality = the link's own quality tag or the
+     * height parsed out of its name. Runs on EVERY link load — auto
+     * first-pick, mirror switch and sibling quality swap.
+     */
+    private fun showSelectedSourceLine(link: Pair<ExtractorLink?, ExtractorUri?>) {
+        val extractorLink = link.first ?: return
+        val provider = viewModel.state.generatorState?.response?.apiName
+            ?: extractorLink.source.ifBlank { extractorLink.name }
+        val language = run {
+            val label = com.lagradost.cloudstream3.ui.result.displayLinkName(extractorLink.name)
+            // displayLinkName may return a quality/size string when the
+            // name carries no language — only a REAL language word goes
+            // on the line.
+            val known = listOf(
+                "Hindi", "English", "Tamil", "Telugu", "Malayalam", "Kannada",
+                "Bengali", "Marathi", "Gujarati", "Punjabi", "Urdu", "Original"
+            )
+            known.firstOrNull { label.contains(it, true) }
+                ?: com.lagradost.cloudstream3.ui.result.kinoPreferredAudioLanguage()
+        }
+        val quality = run {
+            val parsed = com.lagradost.cloudstream3.ui.result.parseKdesaQuality(extractorLink.name)
+            parsed ?: extractorLink.quality.takeIf { it > 0 }?.let { q ->
+                when {
+                    q >= 2160 -> "2160p"
+                    q >= 1080 -> "1080p"
+                    q >= 720 -> "720p"
+                    q >= 480 -> "480p"
+                    else -> null
+                }
+            } ?: "Auto"
+        }
+        val line = listOfNotNull(
+            provider?.takeIf { it.isNotBlank() },
+            language?.takeIf { it.isNotBlank() },
+            quality
+        ).joinToString(" · ")
+        playerBinding?.playerVideoInfo?.apply {
+            KinoSourceLineState.isSet = line.isNotBlank()
+            text = line
+            isVisible = line.isNotBlank()
+        }
     }
 
     private fun showPlayerMetadata() {
@@ -1805,8 +1870,16 @@ class GeneratorPlayer : FullScreenPlayer() {
         ).filter { !it.isNullOrBlank() }.joinToString(" • ")
 
         playerBinding?.playerVideoInfo?.apply {
-            text = stats
-            isVisible = showMediaInfo && stats.isNotBlank()
+            // V84: with the media-info setting ON the full codec stats
+            // REPLACE the source line; with it OFF the selected
+            // provider·language·quality line from showSelectedSourceLine
+            // stays put instead of being blanked.
+            if (showMediaInfo && stats.isNotBlank()) {
+                text = stats
+                isVisible = true
+            } else if (!showMediaInfo && !KinoSourceLineState.isSet) {
+                isVisible = false
+            }
         }
     }
 
