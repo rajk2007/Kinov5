@@ -241,7 +241,14 @@ fun KinoLibraryScreen(
             }
         }
         item { SmartDownloadsSection() }
-        item { Spacer(Modifier.windowInsetsPadding(WindowInsets.navigationBars)) }
+        // V85: the nav host is full-bleed now, so the list's tail must
+        // clear the FLOATING pill (gesture inset + 80dp ≈ 104dp total —
+        // the 52dp capsule + its 16dp clearance) instead of only the inset.
+        item {
+            Spacer(
+                Modifier.windowInsetsPadding(WindowInsets.navigationBars).height(80.dp)
+            )
+        }
     }
 
     if (showRemoveDialog && itemToRemove != null) {
@@ -346,8 +353,11 @@ private fun ContinueWatchingCard(
             }
             Text(
                 continueWatchingLabel(media),
-                color = Color.White,
+                color = if (continueWatchingLabel(media) == "Completed")
+                    Color(0xFFFBBF24) else Color.White,
                 fontSize = 10.sp,
+                fontWeight = if (continueWatchingLabel(media) == "Completed")
+                    FontWeight.SemiBold else FontWeight.Normal,
                 modifier = Modifier.align(Alignment.BottomStart).padding(8.dp)
                     .background(Color.Black.copy(alpha = .72f), RoundedCornerShape(5.dp))
                     .padding(horizontal = 5.dp, vertical = 3.dp),
@@ -365,9 +375,17 @@ private fun ContinueWatchingCard(
 }
 
 private fun continueWatchingLabel(media: KinoLibraryItem): String {
+    // V85: a fully (or 95%+) watched movie/episode shows "Completed"
+    // instead of "0m left" (Raj: "if I have completed any movie or
+    // episode... instead of that continue watching pill show
+    // completed"). Anything in progress keeps the remaining-time label,
+    // and it never disappears while even 1 second is left.
     val remaining = (media.duration - media.position).coerceAtLeast(0L)
-    val time = "${formatDuration(remaining)} left"
-    return time
+    return if (media.duration > 0L && remaining <= media.duration * 5L / 100L) {
+        "Completed"
+    } else {
+        "${formatDuration(remaining)} left"
+    }
 }
 
 @Composable

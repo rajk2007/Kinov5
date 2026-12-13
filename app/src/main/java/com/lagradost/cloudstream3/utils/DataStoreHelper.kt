@@ -665,47 +665,37 @@ object DataStoreHelper {
         }
 
         val percentage = position * 100L / duration
-        // V80: Raj watched a movie "almost to the end" and it vanished
-        // from Continue Watching — the removal threshold was 80% while
-        // the player's own watched mark is 90%. Now an in-progress title
-        // keeps its resume entry until the SAME 90% mark, so
-        // almost-finished movies stay resumable (and fully-finished ones
-        // still clear out).
+        // V85: Raj watched a movie to "13 minutes left" (≈93%) and it
+        // vanished from the Library's Continue Watching — the ≥90% branch
+        // with no next episode called removeLastWatched. NO MORE REMOVALS
+        // here, ever (Raj: "even if one second is remaining" it stays):
+        //  - a SERIES with a next episode still chains to that next
+        //    episode at ≥90% (the old, wanted behaviour);
+        //  - a MOVIE, or the LAST episode of a series, keeps saving under
+        //    ITSELF at any percentage — including 99% and fully watched.
+        // The list only loses an entry when the user long-presses Remove.
         val nextEp = percentage >= 90L
-        val resumeMeta = if (nextEp) nextEpisode else currentEpisode
-        if (resumeMeta == null && nextEp) {
-            // remove last watched as it is the last episode and you have watched too much
-            when (val newMeta = currentEpisode) {
-                is ResultEpisode -> {
-                    removeLastWatched(newMeta.parentId)
-                }
-
-                is ExtractorUri -> {
-                    removeLastWatched(newMeta.parentId)
-                }
+        val resumeMeta = (if (nextEp) nextEpisode else currentEpisode) ?: currentEpisode
+        // save resume
+        when (resumeMeta) {
+            is ResultEpisode -> {
+                setLastWatched(
+                    resumeMeta.parentId,
+                    resumeMeta.id,
+                    resumeMeta.episode,
+                    resumeMeta.season,
+                    isFromDownload = false
+                )
             }
-        } else {
-            // save resume
-            when (resumeMeta) {
-                is ResultEpisode -> {
-                    setLastWatched(
-                        resumeMeta.parentId,
-                        resumeMeta.id,
-                        resumeMeta.episode,
-                        resumeMeta.season,
-                        isFromDownload = false
-                    )
-                }
 
-                is ExtractorUri -> {
-                    setLastWatched(
-                        resumeMeta.parentId,
-                        resumeMeta.id,
-                        resumeMeta.episode,
-                        resumeMeta.season,
-                        isFromDownload = true
-                    )
-                }
+            is ExtractorUri -> {
+                setLastWatched(
+                    resumeMeta.parentId,
+                    resumeMeta.id,
+                    resumeMeta.episode,
+                    resumeMeta.season,
+                    isFromDownload = true
+                )
             }
         }
     }

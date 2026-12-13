@@ -42,6 +42,10 @@ class KinoTrackSheetDialog(
     private val sourceRows: List<com.lagradost.cloudstream3.ui.player.merge.MergedSourceRow> = emptyList(),
 
     private val selectedSource: VideoLink? = null,
+    /** V85: the group key of the link actually playing — the merged
+     *  provider rows (Kino V1/V2/V3) mark themselves by GROUP (their
+     *  link is the group's best member, not the playing one). */
+    private val selectedSourceGroupKey: String? = null,
     private val initialSubtitles: Boolean = false,
     /** V68: quality choices from the source group's siblings (Option B):
      *  "480p" -> the sibling link. When set, the QUALITY sheet lists these
@@ -195,8 +199,17 @@ class KinoTrackSheetDialog(
             }
         }
         displayRows.forEach { (label, source) ->
-            val sourceKey = source.first?.url ?: source.second?.uri?.toString()
-            addRow(label, R.drawable.ic_baseline_audiotrack_24, sourceKey == selectedSourceKey) {
+            // V85: mark the playing PROVIDER row — by group key for the
+            // merged rows (Raj: the kino v1/v2/v3 rows never showed which
+            // one was playing), by URL for the plain unmerged list.
+            val rowGroupKey =
+                liveSourceRows.firstOrNull { it.link == source }?.groupKey
+            val isRowSelected = if (liveSourceRows.isNotEmpty()) {
+                !selectedSourceGroupKey.isNullOrBlank() && rowGroupKey == selectedSourceGroupKey
+            } else {
+                source.first?.url ?: source.second?.uri?.toString() == selectedSourceKey
+            }
+            addRow(label, R.drawable.ic_baseline_audiotrack_24, isRowSelected) {
                 it.performHapticFeedback(android.view.HapticFeedbackConstants.CONTEXT_CLICK)
                 onSourceSelected(source)
                 dismiss()

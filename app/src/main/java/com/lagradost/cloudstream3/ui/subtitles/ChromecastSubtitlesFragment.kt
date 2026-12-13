@@ -156,8 +156,11 @@ class ChromecastSubtitlesFragment : BaseFragment<ChromecastSubtitleSettingsBindi
     override fun fixLayout(view: View) {
         fixSystemBarsPadding(
             view,
-            padBottom = isLandscape(),
-            padLeft = isLayout(TV or EMULATOR)
+            // V85: portrait phones also pad — inset + the floating pill
+            // (the host is full-bleed behind the capsule now).
+            padBottom = isLandscape() || !isLayout(TV or EMULATOR),
+            padLeft = isLayout(TV or EMULATOR),
+            pillClearance = !isLandscape()
         )
     }
 

@@ -66,10 +66,14 @@ fun KinoNotificationsCenter(
     val KinoGold = Color(0xFF9E9EA6)
 
     var filter by remember { mutableStateOf("all") }
+    // V85: Raj renamed the chips — All stays; Trending becomes SUGGESTED
+    // (the TMDB buzz kind) and Episodes becomes SUBSCRIBED (the episode
+    // drops of subscribed anime, Raj: "when I subscribe any anime it
+    // showed show in the subscribe").
     val filtered = remember(items, filter) {
         when (filter) {
-            "trending" -> items.filter { it.kind == "engagement" }
-            "episodes" -> items.filter { it.kind == "episode" }
+            "suggested" -> items.filter { it.kind == "engagement" }
+            "subscribed" -> items.filter { it.kind == "episode" }
             else -> items
         }
     }
@@ -78,8 +82,8 @@ fun KinoNotificationsCenter(
     val unreadByFilter = remember(items) {
         mapOf(
             "all" to items.count { !it.read },
-            "trending" to items.count { !it.read && it.kind == "engagement" },
-            "episodes" to items.count { !it.read && it.kind == "episode" },
+            "suggested" to items.count { !it.read && it.kind == "engagement" },
+            "subscribed" to items.count { !it.read && it.kind == "episode" },
         )
     }
 
@@ -140,7 +144,7 @@ fun KinoNotificationsCenter(
                 )
             }
 
-            // filter chips: All / Trending / Episodes with unread counts
+            // filter chips: All / Suggested / Subscribed with unread counts
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -149,8 +153,8 @@ fun KinoNotificationsCenter(
             ) {
                 listOf(
                     "all" to "All",
-                    "trending" to "Trending",
-                    "episodes" to "Episodes",
+                    "suggested" to "Suggested",
+                    "subscribed" to "Subscribed",
                 ).forEach { (key, label) ->
                     val active = filter == key
                     val count = unreadByFilter[key] ?: 0
@@ -335,8 +339,8 @@ private fun KinoNotificationCard(
             ) {
                 // badge pill by kind
                 val (badgeLabel, badgeColor) = when (item.kind) {
-                    "engagement" -> "🔥 Trending" to red
-                    "episode" -> "✓ Episodes" to purple
+                    "engagement" -> "★ Suggested" to red
+                    "episode" -> "✓ Subscribed" to purple
                     else -> "📣 News" to gray
                 }
                 Box(
