@@ -138,7 +138,13 @@ data class TmdbEnrichResponse(
     // them, so the build failed with "Unresolved reference 'poster_path'".
     val poster_path: String? = null,
     val backdrop_path: String? = null,
+    // V80: the details object also carries its genres — needed so the
+    // enrichment can fill a movie's tags (HDHub4u movies have NO genre
+    // tags, which left "More Like This" with zero genres to match).
+    val genres: List<TmdbEnrichGenre>? = null,
 )
+
+data class TmdbEnrichGenre(val id: Int? = null, val name: String? = null)
 
 data class TmdbEnrichCredits(val cast: List<TmdbEnrichCast>? = null)
 

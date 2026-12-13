@@ -259,11 +259,15 @@ private fun HeroBanner(
                     )
                 }
             }
-            // V79: the MovieBox look minus the pill — just the title in
-            // large centered lettering near the banner's bottom (Raj asked
-            // for the button gone). A tap anywhere on the art opens
-            // details, so the action needs no button.
+            // V80: the MovieBox look WITH the chips back — the title in
+            // large centered lettering near the banner's bottom (no PLAY
+            // pill, that stays gone per Raj's earlier ask), and the
+            // year · genre · ★ rating frosted chips row under it (Raj
+            // asked for "name, year, genre and rating" on the banner).
+            // A tap anywhere on the art opens details.
             val current = items[pagerState.currentPage % items.size]
+            // V60: the chips blur the poster — the same art the banner shows.
+            val glassArt = current.movie.poster_path ?: current.backdropUrl
             Column(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
@@ -280,6 +284,34 @@ private fun HeroBanner(
                     maxLines = 2,
                     modifier = Modifier.padding(horizontal = 24.dp)
                 )
+                if (current.year != null || current.genre != null || current.rating != null) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        current.year?.let { year ->
+                            GlassChip(glassArt, 50.dp) {
+                                Text(year, color = Color.White.copy(alpha = 0.88f), fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                        current.genre?.let { genre ->
+                            GlassChip(glassArt, 50.dp) {
+                                Text(genre, color = Color.White.copy(alpha = 0.88f), fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                        current.rating?.let { rating ->
+                            GlassChip(glassArt, 50.dp) {
+                                Icon(Icons.Filled.Star, null, tint = Color(0xFFFFC53D), modifier = Modifier.size(13.dp))
+                                Text(
+                                    "  $rating",
+                                    color = Color.White.copy(alpha = 0.88f),
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
         // V53: the ONLY indicator, like the reference: dots centred directly

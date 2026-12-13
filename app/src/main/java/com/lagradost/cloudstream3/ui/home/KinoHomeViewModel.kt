@@ -7,6 +7,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.lagradost.cloudstream3.CloudStreamApp
 import com.lagradost.cloudstream3.api.MovieResult
+import com.lagradost.cloudstream3.api.TMDBApi
 import com.lagradost.cloudstream3.APIHolder
 import com.lagradost.cloudstream3.mvvm.Resource
 import com.lagradost.cloudstream3.ui.APIRepository
@@ -75,6 +76,10 @@ class KinoHomeViewModel : ViewModel() {
     val networkState: StateFlow<NetworkState> = _networkState.asStateFlow()
     private var loadJob: Job? = null
 
+    // V80: the TMDB home returns (Raj: "make the home screen with tmdb
+    // like it used to have them"). One API instance, like pre-V78.
+    private val api = com.lagradost.cloudstream3.api.TMDBApi.create()
+
     /**
      * V76: true when the provider plugins Raj actually uses are loaded
      * into APIHolder. On a COLD start this is false for the first
@@ -116,6 +121,14 @@ class KinoHomeViewModel : ViewModel() {
     }
 
     private fun loadData() = viewModelScope.launch(Dispatchers.IO) {
+        // V80: the snapshot restore runs FIRST, before the loading flag is
+        // announced — the old order posted _isLoading=true, Compose painted
+        // the "Curating your home" spinner frame, and THEN the disk
+        // snapshot landed a frame or two later. Reading the snapshot before
+        // flipping any state means the first frame the screen ever shows
+        // IS the restored home; the spinner only ever appears when there
+        // is genuinely nothing on disk or in memory.
+        val restoredSnapshot = loadHomeSnapshot()
         _isLoading.value = true
         _error.value = null
         _networkState.value = NetworkState.Loading
@@ -131,7 +144,8 @@ class KinoHomeViewModel : ViewModel() {
         // whose memory cache had aged past 30 minutes took the full-fetch
         // path and showed "Curating your home" on reopen even though a
         // perfectly good snapshot sat on disk. Disk is cheap to read.
-        val diskSnapshot = loadHomeSnapshot()
+        // V80: it was already read above, before the loading flag went up.
+        val diskSnapshot = restoredSnapshot ?: loadHomeSnapshot()
         if (cachedRows == null && diskSnapshot?.rows?.isNotEmpty() == true) {
             cachedRows = diskSnapshot.rows
             cachedHeroItems = diskSnapshot.hero
@@ -456,38 +470,212 @@ class KinoHomeViewModel : ViewModel() {
         } ?: emptyList()
     }
 
+    /** TMDB returns relative image paths ("/abc.jpg") — the UI needs full urls. */
+    private fun MovieResult.withFullImages() = copy(
+        poster_path = poster_path?.let { TMDBApi.IMAGE_BASE_URL + it },
+        backdrop_path = backdrop_path?.let { TMDBApi.BACKDROP_BASE_URL + it }
+    )
+
+    private fun List<MovieResult>.visualsOnly() =
+        filter { it.media_type == null || it.media_type == "movie" || it.media_type == "tv" }
+            .map { it.withFullImages() }
+
+    private suspend fun trendingAllDay(): List<MovieResult> =
+        api.getTrendingAllDay(TMDBApi.API_KEY).results.visualsOnly()
+
+    private suspend fun trendingAllWeek(): List<MovieResult> =
+        api.getTrendingAllWeek(TMDBApi.API_KEY).results.visualsOnly()
+
+    private suspend fun discoverMovies(
+        genres: String? = null,
+        language: String? = null,
+        sortBy: String = "popularity.desc",
+        voteCountGte: Int? = null,
+        voteAverageGte: Double? = null,
+        releaseDateLte: String? = null
+    ): List<MovieResult> = api.discoverMovie(
+        TMDBApi.API_KEY,
+        withGenres = genres,
+        withOriginalLanguage = language,
+        sortBy = sortBy,
+        voteCountGte = voteCountGte,
+        voteAverageGte = voteAverageGte,
+        primaryReleaseDateLte = releaseDateLte
+    ).results.visualsOnly()
+
+    private suspend fun discoverShows(
+        genres: String? = null,
+        language: String? = null,
+        sortBy: String = "popularity.desc",
+        voteCountGte: Int? = null,
+        voteAverageGte: Double? = null,
+        airDateLte: String? = null
+    ): List<MovieResult> = api.discoverTv(
+        TMDBApi.API_KEY,
+        withGenres = genres,
+        withOriginalLanguage = language,
+        sortBy = sortBy,
+        voteCountGte = voteCountGte,
+        voteAverageGte = voteAverageGte,
+        firstAirDateLte = airDateLte
+    ).results.visualsOnly()
+
+    /** Round-robin merge so multi-language/multi-type rows stay varied. */
+    private fun <T> interleave(vararg lists: List<T>): List<T> {
+        val merged = ArrayList<T>()
+        val longest = lists.maxOfOrNull { it.size } ?: 0
+        for (index in 0 until longest) {
+            lists.forEach { list -> list.getOrNull(index)?.let { merged.add(it) } }
+        }
+        return merged
+    }
+
     // ------------------------------------------------------------------
     // Section recipes
     // ------------------------------------------------------------------
 
     private suspend fun fetchHomeData(): Pair<List<HomeRow>, List<HeroBannerItem>> = coroutineScope {
-        // V78: provider is removed completely — the home is provider-only.
+        // every section is independent — one failure must not break the feed
+        // V73: the provider rows ride their own network path (HDHub4u /
+        // AniPm — reachable from Raj's network); they render even when
+        // every TMDB section below is stalled.
         val providerRowsDeferred = async { runCatching { fetchProviderRows() }.getOrDefault(emptyList()) }
-        val heroDeferred = async { runCatching { fetchProviderHeroItems() }.getOrDefault(emptyList()) }
+        // V48: the hero alternates a global trending title with an Indian
+        // one (Hindi, Tamil, Telugu).
+        val heroDeferred = async { runCatching { trendingAllDay() }.getOrDefault(emptyList()) }
+        val heroIndianDeferred = async {
+            runCatching {
+                interleave(
+                    discoverMovies(language = "hi"),
+                    discoverMovies(language = "ta"),
+                    discoverMovies(language = "te")
+                )
+            }.getOrDefault(emptyList())
+        }
+        val trendingDeferred = async { runCatching { trendingAllWeek() }.getOrDefault(emptyList()) }
+        val dayDeferred = async { runCatching { trendingAllDay() }.getOrDefault(emptyList()) }
+        val latestMoviesDeferred = async {
+            runCatching {
+                discoverMovies(sortBy = "primary_release_date.desc", voteCountGte = 100, releaseDateLte = today())
+            }.getOrDefault(emptyList())
+        }
+        val latestShowsDeferred = async {
+            runCatching {
+                discoverShows(sortBy = "first_air_date.desc", voteCountGte = 100, airDateLte = today())
+            }.getOrDefault(emptyList())
+        }
+        val latestIndianDeferred = async {
+            runCatching {
+                discoverMovies(language = "hi", sortBy = "primary_release_date.desc", voteCountGte = 100, releaseDateLte = today())
+            }.getOrDefault(emptyList())
+        }
+        val animeDeferred = async { runCatching { discoverShows(genres = "16", language = "ja") }.getOrDefault(emptyList()) }
+        val bingeDeferred = async { runCatching { discoverShows(sortBy = "vote_average.desc", voteCountGte = 1000) }.getOrDefault(emptyList()) }
+        val gemsDeferred = async {
+            runCatching { discoverMovies(sortBy = "popularity.asc", voteCountGte = 300, voteAverageGte = 7.0) }.getOrDefault(emptyList())
+        }
+        val mindDeferred = async { runCatching { discoverMovies(genres = "878,9648", voteCountGte = 100) }.getOrDefault(emptyList()) }
+        val kdramaDeferred = async { runCatching { discoverShows(genres = "18", language = "ko") }.getOrDefault(emptyList()) }
+        val indianDeferred = async { runCatching { discoverMovies(language = "hi") }.getOrDefault(emptyList()) }
+        val tamilDeferred = async { runCatching { discoverMovies(language = "ta") }.getOrDefault(emptyList()) }
+        val teluguDeferred = async { runCatching { discoverMovies(language = "te") }.getOrDefault(emptyList()) }
+        val malayalamDeferred = async { runCatching { discoverMovies(language = "ml") }.getOrDefault(emptyList()) }
+        val bengaliDeferred = async { runCatching { discoverMovies(language = "bn") }.getOrDefault(emptyList()) }
+        val crimeDeferred = async { runCatching { discoverMovies(genres = "80,9648", voteCountGte = 100) }.getOrDefault(emptyList()) }
+        val actionDeferred = async { runCatching { discoverMovies(genres = "28") }.getOrDefault(emptyList()) }
 
-        // await both before building (buildList is not a suspend lambda)
-        val heroItems = heroDeferred.await().distinctBy { it.id }
-        val providerRows = providerRowsDeferred.await()
+        // await everything before building rows (buildList is not a suspend lambda)
+        val heroItems = interleave(heroDeferred.await(), heroIndianDeferred.await()).distinctBy { it.id }
+        val trending = trendingDeferred.await()
+        val todayTop = dayDeferred.await()
+        val latestMovies = latestMoviesDeferred.await()
+        val latestShows = latestShowsDeferred.await()
+        val latestIndian = latestIndianDeferred.await()
+        val anime = animeDeferred.await()
+        val binge = bingeDeferred.await()
+        val gems = gemsDeferred.await()
+        val mind = mindDeferred.await()
+        val kdrama = kdramaDeferred.await()
+        val indian = indianDeferred.await()
+        val tamil = tamilDeferred.await()
+        val telugu = teluguDeferred.await()
+        val malayalam = malayalamDeferred.await()
+        val bengali = bengaliDeferred.await()
+        val crime = crimeDeferred.await()
+        val action = actionDeferred.await()
 
         val rows = buildList {
-            // V78: the provider feed IS the home. HDHub4u Trending and
-            // Latest lead; AniPm's rows follow. No remote sections exist.
-            if (providerRows.isNotEmpty()) addAll(providerRows)
+            fun row(title: String, type: HomeSectionType, items: List<MovieResult>, personalized: Boolean = false) {
+                if (items.isNotEmpty()) add(HomeRow(title, items, type, personalized))
+            }
+            row("Trending Now", HomeSectionType.TRENDING_NOW, interleave(trending, indian).distinctBy { it.id })
+            row("Indian Cinema", HomeSectionType.INDIAN, indian)
+            row("South Indian Hits", HomeSectionType.SOUTH_INDIAN, interleave(tamil, telugu, malayalam))
+            row("Latest Releases", HomeSectionType.LATEST_RELEASES, interleave(interleave(latestMovies, latestShows), latestIndian).distinctBy { it.id })
+            row("Top 10 Today", HomeSectionType.TOP10_TODAY, todayTop.take(10))
+            row(
+                "Kino Recommends", HomeSectionType.KINO_RECOMMENDS,
+                trending.drop(1).ifEmpty { trending },
+            )
+            row("Anime Spotlight", HomeSectionType.ANIME_SPOTLIGHT, anime)
+            row("Binge-Worthy Series", HomeSectionType.BINGE_SERIES, binge)
+            row("Hidden Gems", HomeSectionType.HIDDEN_GEMS, gems)
+            row("Mind-Bending Stories", HomeSectionType.MINDBENDING, mind)
+            row("K-Drama Favorites", HomeSectionType.K_DRAMA, kdrama)
+            row("Bengali Spotlight", HomeSectionType.BENGALI, bengali)
+            row("Crime & Mystery", HomeSectionType.CRIME_MYSTERY, crime)
+            row("Action & Adrenaline", HomeSectionType.ACTION, action)
+            // V73 + V80: the provider rows go LAST — TMDB's curated sections
+            // are the face of the home when TMDB answers; the provider rows
+            // are the floor that keeps the home real when it does not.
+            providerRowsDeferred.await().let { if (it.isNotEmpty()) addAll(it) }
         }
         rows to prepareHeroBanner(heroItems)
     }
 
-    // V78: the provider hero uses provider posters directly; no remote
-    // metadata or image host is consulted.
+    // V51: TMDB's stable public genre-id -> name map (movies + TV). The
+    // hero text block shows the FIRST genre the payload carries.
+    private val tmdbGenres = mapOf(
+        28 to "Action", 12 to "Adventure", 16 to "Animation", 35 to "Comedy",
+        80 to "Crime", 99 to "Documentary", 18 to "Drama", 10751 to "Family",
+        14 to "Fantasy", 36 to "History", 27 to "Horror", 10402 to "Music",
+        9648 to "Mystery", 10749 to "Romance", 878 to "Sci-Fi", 10752 to "War",
+        37 to "Western", 10759 to "Action & Adventure", 10762 to "Kids",
+        10763 to "News", 10764 to "Reality", 10765 to "Sci-Fi & Fantasy",
+        10766 to "Soap", 10767 to "Talk", 10768 to "War & Politics"
+    )
+
+    // V80: the TMDB hero is back (V77 form) — year/rating/genre filled for
+    // the chips, provider items still pass through (their poster is the
+    // art), and the never-blank guarantees V75/V79 added stay.
     private fun prepareHeroBanner(content: List<MovieResult>): List<HeroBannerItem> {
-        return content.filter { it.providerUrl != null }.take(6).map { movie ->
+        val thisYear = today().take(4).toIntOrNull()
+        val fresh = if (thisYear == null) null else content.filter {
+            val year = (it.release_date ?: it.first_air_date)?.take(4)?.toIntOrNull()
+            year == null || year >= thisYear - 1
+        }
+        val picked = if (fresh != null && fresh.size >= 3) fresh else content
+        // V75: provider items have no backdrop_path — the old filter
+        // dropped EVERY one of them, so with TMDB dead the home rendered
+        // with NO hero banner at all. Provider items pass straight through
+        // (their poster is the art, full-bleed Fit in the banner); TMDB
+        // items keep the backdrop requirement.
+        val heroPool = picked.filter { movie ->
+            movie.providerUrl != null || !movie.backdrop_path.isNullOrBlank()
+        }
+        return heroPool.take(6).map { movie ->
+            // V50: the hero poster is fetched at FULL-HD+ quality — TMDB
+            // "original" — instead of the w500 every section poster uses.
             HeroBannerItem(
-                movie = movie,
-                backdropUrl = null,
+                movie = movie.copy(
+                    poster_path = movie.poster_path?.replace("/t/p/w500/", "/t/p/original/"),
+                    backdrop_path = movie.backdrop_path?.replace("/t/p/w1280/", "/t/p/original/")
+                ),
+                backdropUrl = movie.backdrop_path,
                 title = movie.displayTitle(),
-                year = null,
-                rating = null,
-                genre = null
+                year = (movie.release_date ?: movie.first_air_date)?.take(4),
+                rating = movie.vote_average?.let { String.format(Locale.US, "%.1f", it) },
+                genre = movie.genre_ids?.firstNotNullOfOrNull { tmdbGenres[it] }
             )
         }
     }

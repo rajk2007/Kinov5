@@ -26,10 +26,14 @@ data class MergedSourceRow(
 object SmartMergeManager {
     private const val TAG = "KinoMerge"
 
-    /** The ranked flat list — nextMirror()'s fallback chain walks this. */
+    /** The ranked flat list — nextMirror()'s fallback chain walks this.
+     * V80: the Kino V-ladder is the PRIMARY key (V1 before V2 before V3 —
+     * Raj: "always start from low"); language tier and resolution only
+     * break ties INSIDE the same server. */
     fun ranked(links: List<VideoLink>): List<VideoLink> =
         links.sortedWith(
-            compareBy<VideoLink> { kinoLinkLanguageTier(it.first?.name) }
+            compareBy<VideoLink> { SourceGroups.serverTier(it.first?.source ?: it.first?.name.orEmpty()) }
+                .thenBy { kinoLinkLanguageTier(it.first?.name) }
                 .thenByDescending { it.first?.let { link -> StreamShapeProbe.shapeOf(link.url)?.maxHeight } ?: 0 }
         )
 
@@ -129,8 +133,11 @@ object SmartMergeManager {
     }
 
     private fun score(link: VideoLink): Int {
+        // V80: server tier dominates — V1 outranks everything; language
+        // and height only order rows within the same server.
+        val server = SourceGroups.serverTier(link.first?.source ?: link.first?.name.orEmpty())
         val tier = kinoLinkLanguageTier(link.first?.name)
         val height = link.first?.let { StreamShapeProbe.shapeOf(it.url)?.maxHeight } ?: 0
-        return (4 - tier) * 1000 + height
+        return (1000 - server) * 100_000 + (4 - tier) * 1000 + height
     }
 }

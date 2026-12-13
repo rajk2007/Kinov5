@@ -44,6 +44,7 @@
             app:labelVisibilityMode="unlabeled"
             android:background="@drawable/glass_nav_background"
             android:elevation="8dp"
+            app:itemIconSize="28dp"
 
             app:itemIconTint="@color/item_select_color"
             app:itemTextColor="@color/item_select_color"

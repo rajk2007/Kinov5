@@ -82,6 +82,19 @@ object SourceGroups {
         }
     }
 
+    /**
+     * V80: the server's ladder position — "Kino V1" → 1, "Kino V2" → 2,
+     * "Kino V7" → 7, and anything unrecognized → 999 (dead last). This is
+     * the PRIMARY sort key for playback: Raj asked for "first play kino
+     * v1, if it's not available then kino v2, then kino v3 — always start
+     * from low because kino v1, kino v2 are good".
+     */
+    fun serverTier(server: String): Int {
+        val name = displayName(server)
+        val match = Regex("""Kino V(\d+)""").find(name)
+        return match?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 999
+    }
+
     /** Reset only in tests; the session map keeps labels stable. */
     @Synchronized
     fun resetDisplayNames() {

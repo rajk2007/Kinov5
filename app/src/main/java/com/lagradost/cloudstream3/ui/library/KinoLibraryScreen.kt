@@ -58,6 +58,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -118,6 +119,21 @@ fun KinoLibraryScreen(
     var openGroup by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(Unit) { viewModel.loadData(context) }
+    // V80: re-read Continue Watching on every ON_RESUME — returning from
+    // the player or an app switch refreshes the row, so a just-watched
+    // movie appears immediately (the old code read it once per fragment
+    // entry; Raj watched a movie, left before 5 minutes, and it never
+    // showed up).
+    val lifecycleOwner = androidx.compose.ui.platform.LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                viewModel.loadData(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     val directItems = remember(directDownloads) { directDownloads.values.toList() }
     val directTitles = remember(directItems) { directItems.map { it.title }.toSet() }

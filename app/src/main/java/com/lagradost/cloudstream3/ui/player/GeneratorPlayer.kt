@@ -203,15 +203,22 @@ class GeneratorPlayer : FullScreenPlayer() {
         val allowed = nonTorrent.filter { (link, _) ->
             link == null || com.lagradost.cloudstream3.ui.result.isKinoPlaybackSource(link.name)
         }
-        // V68: one order everywhere (startPlayer's first pick,
-        // nextMirror's fallback chain, the track sheet's source list):
-        // multi-audio masters first (Vexon, "multi-dub" rows), then rows
-        // that NAME the preferred language, then original-audio mirrors
-        // (BigBang), then other languages, then unknowns.
+        // V68 + V80: one order everywhere (startPlayer's first pick,
+        // nextMirror's fallback chain, the track sheet's source list) —
+        // now the Kino V-ladder LEADS: V1 first, then V2, then V3…
+        // (Raj: "first play kino v1, if it's not available then kino v2,
+        // then kino v3 — always start from low"). The language tier only
+        // orders rows within the same server.
         val pool = if (allowed.isNotEmpty()) allowed else nonTorrent
-        return pool.sortedBy { (link, uri) ->
-            com.lagradost.cloudstream3.ui.result.kinoLinkLanguageTier(link?.name ?: uri?.name)
-        }
+        return pool.sortedWith(
+            compareBy<Pair<ExtractorLink?, ExtractorUri?>> { (link, uri) ->
+                com.lagradost.cloudstream3.ui.player.merge.SourceGroups.serverTier(
+                    link?.source ?: link?.name ?: uri?.name.orEmpty()
+                )
+            }.thenBy { (link, uri) ->
+                com.lagradost.cloudstream3.ui.result.kinoLinkLanguageTier(link?.name ?: uri?.name)
+            }
+        )
     }
     private val nextMeta: Any? get() = viewModel.state.generatorState?.nextMeta
 

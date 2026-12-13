@@ -665,7 +665,13 @@ object DataStoreHelper {
         }
 
         val percentage = position * 100L / duration
-        val nextEp = percentage >= NEXT_WATCH_EPISODE_PERCENTAGE
+        // V80: Raj watched a movie "almost to the end" and it vanished
+        // from Continue Watching — the removal threshold was 80% while
+        // the player's own watched mark is 90%. Now an in-progress title
+        // keeps its resume entry until the SAME 90% mark, so
+        // almost-finished movies stay resumable (and fully-finished ones
+        // still clear out).
+        val nextEp = percentage >= 90L
         val resumeMeta = if (nextEp) nextEpisode else currentEpisode
         if (resumeMeta == null && nextEp) {
             // remove last watched as it is the last episode and you have watched too much

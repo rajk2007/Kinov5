@@ -471,6 +471,19 @@ suspend fun enrichKdesaFromTmdb(loadResponse: LoadResponse): LoadResponse {
                     )
                 }
         }
+
+        // V80: fill the genre tags when the provider sent none — HDHub4u
+        // movies have NO tags, so the genre-based "More Like This" builder
+        // had zero genres to match and movie pages never got their MLT row
+        // (Raj: "in movies it was not showing genre so that's why the more
+        // like this didn't appear"). TMDB's genre names slot straight into
+        // the existing tags pipeline (the details chips + the MLT fallback).
+        if (loadResponse.tags.isNullOrEmpty()) {
+            val genreNames = enrichment.genres.orEmpty()
+                .mapNotNull { it.name?.trim() }
+                .filter { it.isNotBlank() }
+            if (genreNames.isNotEmpty()) loadResponse.tags = genreNames.take(6)
+        }
     }
     return loadResponse
 }
@@ -2925,56 +2938,33 @@ class ResultViewModel2 : ViewModel() {
                     // On Raj's dead-provider network the first render used to
                     // wait out two 45s provider calls before anything showed —
                     // that WAS "tap takes too much time to show".
-                    val loadResponse = ioWork {
+                    var loadResponse = ioWork {
                         applyMeta(data.value, currentMeta, currentSync).first
                     }
-                    // V79: the TMDB enrichment is BACK — but ONLY for
-                    // HDHub4u. The enrichKdesaFromTmdb helper restores the
-                    // pre-V78 poster, cast, and trailer pass (Raj: "AniPm has its own" cast/trailers, so
-                    // its pages are left exactly as the provider sends
-                    // them). The block is the pre-V78 one: bounded at 12s,
-                    // running in the background so the page renders from
-                    // provider data first; when enrichment lands it re-posts
-                    // with the TMDB poster, cast, and trailer in place.
-                    if (api.name.contains("hdhub4u", true)) {
-                        viewModelScope.launch(Dispatchers.IO) {
-                            val enriched = withTimeoutOrNull(12_000L) {
-                                runCatching { enrichKdesaFromTmdb(data.value) }.getOrNull()
-                            }
-                            if (enriched != null && currentResponse?.url == validUrl) {
-                                val enrichedResponse = ioWork {
-                                    applyMeta(enriched, currentMeta, currentSync).first
-                                }
-                                val enrichedId = enrichedResponse.getId()
-                                setKey(
-                                    DOWNLOAD_HEADER_CACHE,
-                                    enrichedId.toString(),
-                                    DownloadObjects.DownloadHeaderCached(
-                                        apiName = apiName,
-                                        url = validUrl,
-                                        type = enrichedResponse.type,
-                                        name = enrichedResponse.name,
-                                        poster = enrichedResponse.posterUrl,
-                                        id = enrichedId,
-                                        cacheTime = System.currentTimeMillis(),
-                                    )
-                                )
-                                // V75: post the TRAILERS too — the enriched
-                                // response carries the YouTube trailer
-                                // TMDB found; posting it makes the pill
-                                // appear in place.
-                                if (enrichedResponse.trailers.isNotEmpty()) {
-                                    loadTrailers(enrichedResponse)
-                                }
-                                postSuccessful(
-                                    loadResponse = enrichedResponse,
-                                    mainId = enrichedId,
-                                    updateEpisodes = false,
-                                    updateFillers = false,
-                                    apiRepository = repo
-                                )
-                            }
+                    // V80: TMDB-FIRST. Raj: "don't show default details
+                    // screen before — directly show the tmdb poster in both
+                    // movie, series and anime". For HDHub4u the page now
+                    // WAITS for the bounded enrichment BEFORE its first
+                    // post, so the details screen renders ONCE, already
+                    // carrying the TMDB poster, cast, trailer and genre
+                    // tags — no provider page flashing for 2-4 seconds
+                    // before the upgrade lands. The wait is capped at 12s;
+                    // if TMDB is dead or slow the provider page posts
+                    // immediately as before (the old instant-render path is
+                    // the fallback, never the default). AniPm is untouched —
+                    // it ships its own cast and trailers.
+                    val hdhub4uEnrich = if (api.name.contains("hdhub4u", true)) {
+                        withTimeoutOrNull(12_000L) {
+                            runCatching { enrichKdesaFromTmdb(data.value) }.getOrNull()
                         }
+                    } else {
+                        null
+                    }
+                    if (hdhub4uEnrich != null) {
+                        // The enriched response REPLACES the plain one for
+                        // everything downstream — the first AND only page
+                        // post, the download header cache, the trailers.
+                        loadResponse = hdhub4uEnrich
                     }
                     if (!isActive) return@ioSafe
                     val mainId = loadResponse.getId()
