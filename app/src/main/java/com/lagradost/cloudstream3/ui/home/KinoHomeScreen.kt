@@ -113,7 +113,7 @@ fun KinoHomeScreen(
                     onRefresh = { viewModel.refreshNow() },
                     modifier = Modifier.fillMaxSize()
                 ) {
-                LazyColumn(contentPadding = PaddingValues(bottom = 96.dp)) {
+                LazyColumn(contentPadding = PaddingValues(bottom = 84.dp)) {
                     item { HomeHeader(onSearchClick) }
                     if (heroItems.isNotEmpty()) {
                         item {
@@ -200,58 +200,57 @@ private fun HeroBanner(
         }
     }
     val context = LocalContext.current
-    // V56: the banner is a real share of the screen now. fillMaxHeight
-    // cannot be used here (the home column scrolls), so the height comes
-    // from the screen configuration. V61: 50% — the user asked for the
-    // banner between 45% and 55%.
-    val bannerHeight = (LocalConfiguration.current.screenHeightDp * 0.50f).dp
+    // V82: the COVERFLOW carousel, the reference app's movie-chart header
+    // (Raj: "curved poster that are original movie poster but a little
+    // smaller with two sides covering two sides where it shows previous
+    // and upcoming poster"). The height comes from the CARD itself — a
+    // 2:3 portrait poster at 68% of the screen width — so the banner is
+    // "a little smaller" than the old full-bleed 50% slab, and every page
+    // is one ORIGINAL portrait poster on a big-rounded card.
+    val posterCardWidthFraction = 0.68f
+    val cardWidth = (LocalConfiguration.current.screenWidthDp * posterCardWidthFraction).dp
+    // each side keeps this much of the neighbours visible — the previous
+    // poster peeks on the left, the upcoming on the right
+    val sidePeek = (LocalConfiguration.current.screenWidthDp * 0.16f).dp
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .padding(top = 10.dp, bottom = 12.dp)
     ) {
-        // V57: FULL-BLEED like the details screen poster — the art covers
-        // the whole width, left to right, with NO side margins, no gaps
-        // between pages, no rounded corners, and the banner's TOP and
-        // BOTTOM edges fade away into the Kino black page background
-        // (the scrim is inside each page), so the header melts into the
-        // page instead of reading as a floating card.
+        // V82: the pager gets horizontal content padding so the CENTER
+        // card sits at 68% width while the PREVIOUS poster peeks from the
+        // left edge and the UPCOMING poster peeks from the right edge —
+        // the two sides covered by their neighbours, exactly like the
+        // reference. pageSpacing keeps a small dark gap between cards.
         Box {
             HorizontalPager(
                 state = pagerState,
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier.fillMaxWidth(),
+                contentPadding = PaddingValues(horizontal = sidePeek),
+                pageSpacing = 10.dp
             ) { page ->
                 val item = items[page % items.size]
                 Box(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .height(bannerHeight)
+                        .width(cardWidth)
+                        .aspectRatio(2f / 3f)
+                        .clip(RoundedCornerShape(24.dp))
                         .background(KinoBackground)
                         .clickable { onMovieClick(item.movie) }
                 ) {
-                    // V60/V61: the SAME POSTER the section rows use,
-                    // CROPPED TO FILL — the art covers the banner edge to
-                    // edge with NO empty side spaces (the user's note),
-                    // exactly like the V58 backdrop did.
-                    // V63: show the FULL poster. Crop filled the banner but cut a
-                    // portrait poster down to a slice; Fit keeps the whole art
-                    // visible — the empty sides melt into the Kino black page,
-                    // and the existing top/bottom scrim (no side fades) stays
-                    // exactly as it is.
+                    // V82: POSTER FIRST, CROPPED — the card is 2:3 portrait
+                    // like an original poster, so the portrait poster fills it
+                    // edge to edge with Crop (the landscape backdrop would
+                    // letterbox inside a portrait card). The provider items'
+                    // own poster is the fallback exactly as before. The V70
+                    // top/bottom fade scrim below is untouched.
                     AsyncImage(
                         model = ImageRequest.Builder(context)
-                            // V81: BACKDROP FIRST — the TMDB backdrop is
-                            // landscape, so it fills the banner's width edge
-                            // to edge with no letterbox sides (Raj: "poster
-                            // is cut off from both sides so give poster that
-                            // can fill the sides too"). The portrait poster
-                            // stays the fallback for provider items, whose
-                            // backdrop is null. The fade scrim is untouched.
-                            .data(item.movie.backdrop_path ?: item.movie.poster_path ?: item.backdropUrl ?: "")
+                            .data(item.movie.poster_path ?: item.backdropUrl ?: item.movie.backdrop_path ?: "")
                             .crossfade(300)
                             .build(),
                         contentDescription = item.title,
-                        contentScale = ContentScale.Fit,
+                        contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()
                     )
                     // V57: the fade scrim, exactly the details screen
@@ -289,10 +288,15 @@ private fun HeroBanner(
             val current = items[pagerState.currentPage % items.size]
             // V60: the chips blur the poster — the same art the banner shows.
             val glassArt = current.movie.poster_path ?: current.backdropUrl
+            // V82: the overlay sits INSIDE the center card's footprint —
+            // horizontal padding the width of the side peek plus a little
+            // more, so the title and chips read as pinned to the center
+            // card, clear of the peeking neighbours.
             Column(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
+                    .padding(horizontal = sidePeek + 8.dp)
                     .padding(bottom = 18.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -594,15 +598,22 @@ private fun LoadingHome() {
 
     Column(modifier = Modifier.fillMaxSize().padding(horizontal = 20.dp)) {
         Spacer(Modifier.height(12.dp))
-        // the hero block: a tall rounded slab, 50% of the screen height
-        val heroHeight = (LocalConfiguration.current.screenHeightDp * 0.50f).dp
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(heroHeight)
-                .clip(RoundedCornerShape(10.dp))
-                .background(bone)
-        )
+        // V82: the hero skeleton mirrors the coverflow — a center
+        // poster-card slab (2:3 portrait, 68% width, 24dp corners) with
+        // the two side peeks, so the skeleton loads into exactly the
+        // shape the real header will occupy.
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.Center
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(0.68f)
+                    .aspectRatio(2f / 3f)
+                    .clip(RoundedCornerShape(24.dp))
+                    .background(bone)
+            )
+        }
         Spacer(Modifier.height(22.dp))
         // three section rows: a title bar + a scrolling run of poster slabs
         repeat(3) {
