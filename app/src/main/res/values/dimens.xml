@@ -20,6 +20,10 @@
     <dimen name="navbar_width">0dp</dimen>
 
     <dimen name="nav_view_height">52dp</dimen>
+    <!-- V83: clearance between the nav pill and the gesture bar, ON TOP of
+         the system gesture inset the insets listener puts into the bottom
+         margin. Carries over V81's 16dp lift. -->
+    <dimen name="kino_nav_bottom_clearance">16dp</dimen>
     <dimen name="nav_rail_view_width">62dp</dimen>
 
     <dimen name="download_size">50dp</dimen>

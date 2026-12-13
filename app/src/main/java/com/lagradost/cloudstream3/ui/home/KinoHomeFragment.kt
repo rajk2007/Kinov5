@@ -17,6 +17,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -192,6 +194,19 @@ class KinoHomeFragment : Fragment() {
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
             setContent {
                 Box(modifier = Modifier.fillMaxSize()) {
+                    // V83: the notification center's UI state — the list
+                    // shown in the panel and the bell's unread badge.
+                    val unreadNotificationCount = androidx.compose.runtime.mutableIntStateOf(
+                        com.lagradost.cloudstream3.services.KinoNotificationCenter.unreadCount()
+                    )
+                    var showNotificationsPanel by androidx.compose.runtime.remember {
+                        androidx.compose.runtime.mutableStateOf(false)
+                    }
+                    var notificationItems by androidx.compose.runtime.remember {
+                        androidx.compose.runtime.mutableStateOf(
+                            emptyList<com.lagradost.cloudstream3.services.KinoNotificationCenter.KinoNotification>()
+                        )
+                    }
                     KinoHomeScreen(
                         onMovieClick = { movie -> handleMovieTap(movie) },
                         onGenreClick = { genre ->
@@ -203,8 +218,49 @@ class KinoHomeFragment : Fragment() {
                         },
                         onSearchClick = {
                             activity?.findViewById<BottomNavigationView>(R.id.nav_view)?.selectedItemId = R.id.navigation_search
+                        },
+                        // V83: the bell's wiring — the panel lives in this
+                        // fragment's state; the list refreshes when the
+                        // panel opens so newly landed notifications appear
+                        // without a reload.
+                        showNotificationsPanel = showNotificationsPanel,
+                        onDismissNotificationsPanel = {
+                            showNotificationsPanel = false
+                            unreadNotificationCount.intValue =
+                                com.lagradost.cloudstream3.services.KinoNotificationCenter.unreadCount()
+                        },
+                        notifications = notificationItems,
+                        unreadNotificationCount = unreadNotificationCount.intValue,
+                        onNotificationsClick = {
+                            notificationItems = com.lagradost.cloudstream3.services.KinoNotificationCenter.getAll()
+                            unreadNotificationCount.intValue = 0
+                            showNotificationsPanel = true
+                            // Android 13+ asks for the system-notification
+                            // permission the first time the bell is used
+                            val notificationPermission = android.Manifest.permission.POST_NOTIFICATIONS
+                            if (android.os.Build.VERSION.SDK_INT >= 33 &&
+                                androidx.core.content.ContextCompat.checkSelfPermission(
+                                    requireContext(), notificationPermission
+                                ) != android.content.pm.PackageManager.PERMISSION_GRANTED
+                            ) {
+                                androidx.core.app.ActivityCompat.requestPermissions(
+                                    requireActivity(),
+                                    arrayOf(notificationPermission),
+                                    4711
+                                )
+                            }
+                        },
+                        onNotificationRead = { id ->
+                            com.lagradost.cloudstream3.services.KinoNotificationCenter.markRead(id)
+                            notificationItems = com.lagradost.cloudstream3.services.KinoNotificationCenter.getAll()
+                            unreadNotificationCount.intValue =
+                                com.lagradost.cloudstream3.services.KinoNotificationCenter.unreadCount()
                         }
                     )
+                    // V83: the twice-daily TMDB buzz — book the next window
+                    // slot on every home visit so the chain exists on any
+                    // normal launch (KEEP keeps an existing booking).
+                    com.lagradost.cloudstream3.services.KinoEngagementWorker.enqueue(requireContext())
                     // V46: instant feedback the moment a TMDB poster is tapped
                     resolvingTitle.value?.let { title ->
                         Box(

@@ -38,6 +38,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
+import androidx.compose.ui.res.painterResource
+import com.lagradost.cloudstream3.services.KinoNotificationCenter
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -85,7 +89,13 @@ fun KinoHomeScreen(
     viewModel: KinoHomeViewModel = viewModel(),
     onMovieClick: (MovieResult) -> Unit = {},
     onGenreClick: (GenrePick) -> Unit = {},
-    onSearchClick: () -> Unit = {}
+    onSearchClick: () -> Unit = {},
+    onNotificationsClick: () -> Unit = {},
+    showNotificationsPanel: Boolean = false,
+    onDismissNotificationsPanel: () -> Unit = {},
+    notifications: List<KinoNotificationCenter.KinoNotification> = emptyList(),
+    unreadNotificationCount: Int = 0,
+    onNotificationRead: (Long) -> Unit = {}
 ) {
     val rows by viewModel.homeRows.collectAsState()
     val heroItems by viewModel.heroBannerItems.collectAsState()
@@ -114,7 +124,7 @@ fun KinoHomeScreen(
                     modifier = Modifier.fillMaxSize()
                 ) {
                 LazyColumn(contentPadding = PaddingValues(bottom = 84.dp)) {
-                    item { HomeHeader(onSearchClick) }
+                    item { HomeHeader(onSearchClick, onNotificationsClick, unreadNotificationCount) }
                     if (heroItems.isNotEmpty()) {
                         item {
                             HeroBanner(heroItems, onMovieClick)
@@ -134,12 +144,25 @@ fun KinoHomeScreen(
                 }
                 }
             }
+
+            // V83: the in-app NOTIFICATION CENTER panel over the home.
+            if (showNotificationsPanel) {
+                KinoNotificationsCenter(
+                    items = notifications,
+                    onDismiss = onDismissNotificationsPanel,
+                    onMarkRead = onNotificationRead
+                )
+            }
         }
     }
 }
 
 @Composable
-private fun HomeHeader(onSearchClick: () -> Unit) {
+private fun HomeHeader(
+    onSearchClick: () -> Unit,
+    onNotificationsClick: () -> Unit,
+    unreadCount: Int
+) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -156,7 +179,40 @@ private fun HomeHeader(onSearchClick: () -> Unit) {
         Text("KINO", color = KinoRed, fontSize = 30.sp, fontWeight = FontWeight.Black)
         // V70: the build chip leaves the home header — the identity plate
         // was clutter Raj did not want next to the logo.
-        IconButton(onClick = onSearchClick) { Icon(Icons.Filled.Search, "Search", tint = Color.White) }
+        // V83: the NOTIFICATION BELL beside the search button (Raj: "in
+        // home screen in top right corner there is a search button so
+        // beside that place a notification button"). A red count badge
+        // marks unread; a tap opens the in-app notification center.
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            BadgedBox(
+                badge = {
+                    if (unreadCount > 0) {
+                        Badge(containerColor = KinoRed, contentColor = Color.White) {
+                            Text(
+                                if (unreadCount > 99) "99+" else unreadCount.toString(),
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+            ) {
+                IconButton(onClick = onNotificationsClick) {
+                    Icon(
+                        painterResource(
+                            if (unreadCount > 0) {
+                                com.lagradost.cloudstream3.R.drawable.ic_filled_notifications_24dp
+                            } else {
+                                com.lagradost.cloudstream3.R.drawable.baseline_notifications_none_24
+                            }
+                        ),
+                        contentDescription = "Notifications",
+                        tint = Color.White
+                    )
+                }
+            }
+            IconButton(onClick = onSearchClick) { Icon(Icons.Filled.Search, "Search", tint = Color.White) }
+        }
     }
 }
 
@@ -182,7 +238,17 @@ private fun HeroBanner(
 ) {
     if (items.isEmpty()) return
 
-    val pagerState = rememberPagerState(pageCount = { items.size })
+    // V83: the LOOPING pager (Raj: when the first poster shows, the left
+    // side is empty — "instead of left that empty place there the last
+    // poster and when the last poster appear it's right side is empty place
+    // the first poster there"). A huge virtual page count maps onto items
+    // by modulo and starts in the middle, so the FIRST poster always has
+    // the LAST peeking on its left and the LAST always has the FIRST
+    // peeking on its right — no empty peek anywhere, and swipes plus the
+    // auto-scroll run forever without a wrap jump.
+    val loopMultiple = 400
+    val virtualCount = items.size * loopMultiple
+    val pagerState = rememberPagerState(initialPage = virtualCount / 2, pageCount = { virtualCount })
     // V46 clock kept, reshaped for the carousel: dwell 6s on a page, then
     // flip to the next; a user drag settles first, then the clock restarts.
     LaunchedEffect(items.size) {
@@ -194,7 +260,7 @@ private fun HeroBanner(
                 }
                 delay(6_000)
                 if (!pagerState.isScrollInProgress) {
-                    pagerState.animateScrollToPage((pagerState.currentPage + 1) % items.size)
+                    pagerState.animateScrollToPage(pagerState.currentPage + 1)
                 }
             }
         }
@@ -279,36 +345,31 @@ private fun HeroBanner(
                     )
                 }
             }
-            // V80: the MovieBox look WITH the chips back — the title in
-            // large centered lettering near the banner's bottom (no PLAY
-            // pill, that stays gone per Raj's earlier ask), and the
-            // year · genre · ★ rating frosted chips row under it (Raj
-            // asked for "name, year, genre and rating" on the banner).
-            // A tap anywhere on the art opens details.
+            // V83: the TITLE IS GONE from the hero — it overlapped the
+            // poster's own art (Raj: "remove the name from the auto scroll
+            // header because it's over lapping"). The year · genre · ★
+            // rating chips stay exactly as they were ("the rating, genre
+            // and year are looking so good"), shifted a little lower
+            // (18dp → 8dp from the card bottom) but still clear of the
+            // dots indicator (the dots row carries its own 12dp top
+            // padding under the pager). A tap anywhere on the art opens
+            // details.
             val current = items[pagerState.currentPage % items.size]
             // V60: the chips blur the poster — the same art the banner shows.
             val glassArt = current.movie.poster_path ?: current.backdropUrl
             // V82: the overlay sits INSIDE the center card's footprint —
             // horizontal padding the width of the side peek plus a little
-            // more, so the title and chips read as pinned to the center
-            // card, clear of the peeking neighbours.
+            // more, so the chips read as pinned to the center card, clear
+            // of the peeking neighbours.
             Column(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
                     .padding(horizontal = sidePeek + 8.dp)
-                    .padding(bottom = 18.dp),
+                    .padding(bottom = 8.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Text(
-                    current.title,
-                    color = Color.White,
-                    fontSize = 26.sp,
-                    fontWeight = FontWeight.Black,
-                    maxLines = 2,
-                    modifier = Modifier.padding(horizontal = 24.dp)
-                )
                 if (current.year != null || current.genre != null || current.rating != null) {
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -351,7 +412,7 @@ private fun HeroBanner(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 repeat(items.size) { index ->
-                    val active = index == pagerState.currentPage
+                    val active = index == pagerState.currentPage % items.size
                     Box(
                         modifier = Modifier
                             .size(width = if (active) 20.dp else 6.dp, height = 6.dp)

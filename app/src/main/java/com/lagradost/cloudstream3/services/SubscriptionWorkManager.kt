@@ -233,6 +233,24 @@ class SubscriptionWorkManager(val context: Context, workerParams: WorkerParamete
                                 .build()
 
                         notificationManager.notify(id, updateNotification)
+
+                        // V83: the SAME episode drop lands in the in-app
+                        // notification center under the bell, so users who
+                        // missed the system notification still see the same
+                        // message (Raj: "they can see the same message also
+                        // in notification").
+                        KinoNotificationCenter.add(
+                            title = savedData.name,
+                            message = txt(
+                                R.string.subscription_episode_released,
+                                latestEpisode,
+                                savedData.name
+                            ).asString(context),
+                            posterUrl = savedData.posterUrl,
+                            deepLinkUrl = savedData.url,
+                            apiName = api.name,
+                            kind = "episode"
+                        )
                     }
 
                     // You can probably get some issues here since this is async but it does not matter much.

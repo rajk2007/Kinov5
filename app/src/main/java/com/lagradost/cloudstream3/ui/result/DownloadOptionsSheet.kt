@@ -408,6 +408,24 @@ fun DownloadOptionsSheet(
             // movies both stream from single-variant masters, and the isMovie
             // gate here silently removed 480p/720p/1080p for every series.
             val shouldOfferPresets = unknownOnly && getActualLinkType(link) == "HLS"
+            // V83: use the actual probe height for Auto when it is higher
+            // than the provider's static quality tag. Keep this calculation
+            // outside the unknown-only branch so known variants can also
+            // retain their selectable rows alongside Auto.
+            val probedTop = qualities.filter { it.height > 0 }.maxOfOrNull { it.height }
+            val taggedTier = run {
+                val q = link.effectiveQuality()
+                if (q > 0) Qualities.getStringByInt(q) else null
+            }?.takeIf { it.isNotBlank() }
+            val taggedHeight = taggedTier
+                ?.let { Regex("(\\d{3,4})p").find(it)?.groupValues?.getOrNull(1)?.toIntOrNull() }
+            val topTier = when {
+                taggedTier != null && probedTop != null && (taggedHeight == null || probedTop > taggedHeight) ->
+                    Qualities.getStringByInt(heightToQualitiesInt(probedTop))
+                taggedTier != null -> taggedTier
+                probedTop != null -> Qualities.getStringByInt(heightToQualitiesInt(probedTop))
+                else -> null
+            }
             if (shouldOfferPresets) {
                 // V63: only the Auto row survives. The 480p/720p/1080p
                 // presets were FAKE — a stream whose variants could not be
@@ -423,10 +441,12 @@ fun DownloadOptionsSheet(
                     // top tier the stream actually delivers, from the
                     // link's own quality field (falling back to its
                     // name), so the row says what Auto means here.
-                    val topTier = run {
-                        val q = link.effectiveQuality()
-                        if (q > 0) Qualities.getStringByInt(q) else null
-                    }?.takeIf { it.isNotBlank() }
+                    // V83: but the static tag LOW-BALLS streams — Raj's
+                    // screenshot showed "Auto (up to 1080p)" on a stream
+                    // whose probe had found real variants (the tag comes
+                    // from the provider's fixed quality field). When the
+                    // PROBED variants name a higher top height than the
+                    // tag does, the row trusts the probe instead.
                     QualityOption(
                         "${link.url}|preset-$height",
                         if (height == 0) "Auto (up to ${topTier ?: "best available"})"
@@ -435,7 +455,16 @@ fun DownloadOptionsSheet(
                     )
                 }
             } else {
-                qualities.map { probed -> QualityOption("${link.url}|${probed.selectionKey}", probed.label, probed.width, probed.height, link, probed.variantUrl, probed.estimatedSizeBytes) }
+                val variantOptions = qualities.map { probed ->
+                    QualityOption("${link.url}|${probed.selectionKey}", probed.label, probed.width, probed.height, link, probed.variantUrl, probed.estimatedSizeBytes)
+                }
+                if (getActualLinkType(link) == "HLS" && probedTop != null) {
+                    variantOptions + QualityOption(
+                        "${link.url}|preset-0",
+                        "Auto (up to ${topTier ?: "best available"})",
+                        0, 0, link, link.url, null,
+                    )
+                } else variantOptions
             }
         }
             .distinctBy { it.id }.sortedByDescending { it.height }.ifEmpty {

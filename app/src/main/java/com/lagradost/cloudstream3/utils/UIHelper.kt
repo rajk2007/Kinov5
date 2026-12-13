@@ -426,7 +426,8 @@ object UIHelper {
         padLeft: Boolean = true,
         padRight: Boolean = true,
         overlayCutout: Boolean = true,
-        fixIme: Boolean = false
+        fixIme: Boolean = false,
+        heightAsBottomMargin: Boolean = false
     ) {
         // edge-to-edge is very buggy on earlier versions so we just
         // handle the status bar here instead.
@@ -455,7 +456,30 @@ object UIHelper {
                 top = if (padTop) insets.top else view.paddingTop
             )
 
-            heightResId?.let {
+            if (heightAsBottomMargin && heightResId != null) {
+                // heightAsBottomMargin keeps the capsule fixed while moving
+                // the gesture clearance into its external bottom margin.
+                // V83: the nav pill keeps its EXACT designed height (52dp —
+                // a true capsule for the 26dp glass radius) and the gesture
+                // inset moves OUTSIDE the pill, into the bottom MARGIN. The
+                // old path grew the height to 52+inset AND padded the inset
+                // inside, so the capsule drew taller than designed while
+                // BottomNavigationView laid its icons against the padded
+                // inner box — icons glued to the top curve with dead glass
+                // below (Raj: ~1mm above, ~2mm below). With the inset in
+                // the margin the icons center inside the untouched capsule
+                // and the pill floats clear of the gesture indicator.
+                val heightPx = view.resources.getDimensionPixelSize(heightResId)
+                view.updateLayoutParams {
+                    height = heightPx
+                    if (view.layoutParams is MarginLayoutParams) {
+                        (view.layoutParams as MarginLayoutParams).bottomMargin =
+                            insets.bottom + view.resources.getDimensionPixelSize(
+                                com.lagradost.cloudstream3.R.dimen.kino_nav_bottom_clearance
+                            )
+                    }
+                }
+            } else heightResId?.let {
                 val heightPx = view.resources.getDimensionPixelSize(it)
                 view.updateLayoutParams {
                     height = heightPx + insets.bottom
