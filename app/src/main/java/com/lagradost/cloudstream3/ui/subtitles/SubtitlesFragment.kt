@@ -375,8 +375,11 @@ class SubtitlesFragment : BaseDialogFragment<SubtitleSettingsBinding>(
     override fun fixLayout(view: View) {
         fixSystemBarsPadding(
             view,
-            padBottom = systemBarsAddPadding || isLandscape(),
-            padLeft = systemBarsAddPadding
+            // V85: portrait phones also pad — inset + the floating pill
+            // (the host is full-bleed behind the capsule now).
+            padBottom = systemBarsAddPadding || isLandscape() || !isLayout(TV or EMULATOR),
+            padLeft = systemBarsAddPadding,
+            pillClearance = !isLandscape()
         )
     }
 

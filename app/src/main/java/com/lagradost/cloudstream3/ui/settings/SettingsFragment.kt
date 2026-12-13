@@ -149,7 +149,11 @@ class SettingsFragment : BaseFragment<MainSettingsBinding>(
                 fixSystemBarsPadding(
                     it,
                     padLeft = isLayout(TV or EMULATOR),
-                    padBottom = isLandscape()
+                    // V85: the host is full-bleed now — portrait phones
+                    // pad the gesture inset PLUS the floating pill so the
+                    // last row is never stuck behind the capsule.
+                    padBottom = isLandscape() || isLayout(PHONE),
+                    pillClearance = !isLandscape()
                 )
             }
         }
@@ -172,8 +176,9 @@ class SettingsFragment : BaseFragment<MainSettingsBinding>(
     override fun fixLayout(view: View) {
         fixSystemBarsPadding(
             view,
-            padBottom = isLandscape(),
-            padLeft = isLayout(TV or EMULATOR)
+            padBottom = isLandscape() || isLayout(PHONE),
+            padLeft = isLayout(TV or EMULATOR),
+            pillClearance = !isLandscape()
         )
     }
 

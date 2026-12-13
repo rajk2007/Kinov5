@@ -123,7 +123,11 @@ fun KinoHomeScreen(
                     onRefresh = { viewModel.refreshNow() },
                     modifier = Modifier.fillMaxSize()
                 ) {
-                LazyColumn(contentPadding = PaddingValues(bottom = 84.dp)) {
+                // V85: 84 -> 104dp — the host is full-bleed now, so the
+                // list's tail must clear the FLOATING pill (52dp capsule +
+                // 16dp clearance above the gesture inset) or the last row
+                // would rest behind the capsule.
+                LazyColumn(contentPadding = PaddingValues(bottom = 104.dp)) {
                     item { HomeHeader(onSearchClick, onNotificationsClick, unreadNotificationCount) }
                     if (heroItems.isNotEmpty()) {
                         item {

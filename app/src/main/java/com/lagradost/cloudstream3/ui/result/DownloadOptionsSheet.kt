@@ -417,13 +417,19 @@ fun DownloadOptionsSheet(
                 val q = link.effectiveQuality()
                 if (q > 0) Qualities.getStringByInt(q) else null
             }?.takeIf { it.isNotBlank() }
-            val taggedHeight = taggedTier
-                ?.let { Regex("(\\d{3,4})p").find(it)?.groupValues?.getOrNull(1)?.toIntOrNull() }
+            // V85: the PROBE names the real top tier. Raj's download sheet
+            // kept saying "Auto (up to 1080p)" on EVERY language because
+            // the provider blanket-tags whole title rows 1080p while the
+            // probe had found the stream only reaches 480p/720p — V83
+            // trusted the probe only when it named a HIGHER tier than the
+            // tag, so the lying tag always won. Trust order is now:
+            // the probe's variants, then the link's OWN quality word
+            // ("480p"/"720p" sibling names), then the static tag.
+            val nameTier = parseKdesaQuality(link.name)
             val topTier = when {
-                taggedTier != null && probedTop != null && (taggedHeight == null || probedTop > taggedHeight) ->
-                    Qualities.getStringByInt(heightToQualitiesInt(probedTop))
-                taggedTier != null -> taggedTier
                 probedTop != null -> Qualities.getStringByInt(heightToQualitiesInt(probedTop))
+                nameTier != null -> nameTier
+                taggedTier != null -> taggedTier
                 else -> null
             }
             if (shouldOfferPresets) {

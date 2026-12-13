@@ -427,7 +427,13 @@ object UIHelper {
         padRight: Boolean = true,
         overlayCutout: Boolean = true,
         fixIme: Boolean = false,
-        heightAsBottomMargin: Boolean = false
+        heightAsBottomMargin: Boolean = false,
+        /** V85: add the FLOATING nav pill's footprint (52dp capsule +
+         *  16dp clearance, from the dimens) on top of the gesture inset,
+         *  so a scrollable screen's last row rests ABOVE the pill instead
+         *  of behind it. Phones only — the pill is the phone layout;
+         *  landscape uses the rail. */
+        pillClearance: Boolean = false
     ) {
         // edge-to-edge is very buggy on earlier versions so we just
         // handle the status bar here instead.
@@ -449,10 +455,19 @@ object UIHelper {
 
             val insets = windowInsets.getInsets(insetTypes)
 
+            // V85: pillClearance stacks the pill's own height + clearance
+            // on the gesture inset — the pill's bottom margin is
+            // inset + kino_nav_bottom_clearance (see heightAsBottomMargin),
+            // so a bottom padding of inset + 52 + 16 clears the capsule's
+            // TOP edge exactly.
+            val pillPx = if (pillClearance && isLayout(PHONE)) {
+                view.resources.getDimensionPixelSize(com.lagradost.cloudstream3.R.dimen.nav_view_height) +
+                    view.resources.getDimensionPixelSize(com.lagradost.cloudstream3.R.dimen.kino_nav_bottom_clearance)
+            } else 0
             view.updatePadding(
                 left = if (leftCheck) insets.left else view.paddingLeft,
                 right = if (rightCheck) insets.right else view.paddingRight,
-                bottom = if (padBottom) insets.bottom else view.paddingBottom,
+                bottom = if (padBottom) insets.bottom + pillPx else view.paddingBottom,
                 top = if (padTop) insets.top else view.paddingTop
             )
 
