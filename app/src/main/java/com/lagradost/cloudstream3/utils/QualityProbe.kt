@@ -233,7 +233,17 @@ private const val UNMEASURED_MIN_BUDGET_MS = 2_000L
             Log.e(TAG, "Probe failed for ${link.url.take(120)}; using fallback", e)
             fallback(link)
         }
-        sessionCache[link.url] = qualities
+        // V90: only a REAL result is remembered (Raj: "we tried multiple
+        // times but it's still same"). A probe that timed out or failed
+        // returns the "Auto (best available)" fallback row, and that
+        // fallback used to be cached for the whole app session — one slow
+        // moment fixed every later open of this title's sheet to
+        // "Auto (best available) · size unavailable", however often it was
+        // reopened. A fallback result is no longer stored: the next open
+        // probes again.
+        if (qualities.none { it.selectionKey.startsWith("fallback-") }) {
+            sessionCache[link.url] = qualities
+        }
         qualities
     }
 
@@ -326,7 +336,15 @@ private const val UNMEASURED_MIN_BUDGET_MS = 2_000L
             Log.e(TAG, "probeAudioLanguages failed for ${link.url.take(120)}: ${e.message}")
             emptyList()
         }
-        audioLanguageCache[link.url] = languages
+        // V90: an empty answer (the playlist could not be read, or the probe
+        // timed out) is NOT remembered — only a real language list is. An
+        // empty list used to be cached for the whole session, so one failed
+        // read left the sheet with its lone "Original" chip however often
+        // it was reopened (Raj: "in some movie it doesn't even show all
+        // available languages").
+        if (languages.isNotEmpty()) {
+            audioLanguageCache[link.url] = languages
+        }
         languages
     }
 
@@ -826,26 +844,50 @@ private const val UNMEASURED_MIN_BUDGET_MS = 2_000L
     }
 
     private suspend fun probeProgressiveSafe(link: ExtractorLink): List<ProbedQuality> {
-        val url = link.url.lowercase(Locale.US)
-        // Signed R2/S3 URLs are ephemeral and commonly reject HEAD. Avoid consuming
-        // or invalidating the URL during probing and use the original link instead.
-        if (url.contains("cloudflarestorage.com") ||
-            url.contains("x-amz-signature") ||
-            url.contains("x-amz-credential")) {
-            Log.d(TAG, "Skipping HEAD for signed URL: ${link.url.take(60)}")
-            return fallback(link)
-        }
+        // V90: the size of a direct file is read with a 1 KB RANGED GET — the
+        // same "Range: bytes=0-1023" request the provider itself makes to
+        // verify a direct file before it lists it (Raj: "it still shows
+        // 1080p or auto … or size unavailable" — a sheet with three
+        // identical "Auto (best available) · size unavailable" rows). The
+        // old code refused to touch a signed R2/S3 link at all and asked
+        // every other link with a HEAD, which many file servers answer
+        // without a length; both paths ended in the fallback row with no
+        // size. A range answer carries the whole file's length in
+        // "Content-Range: bytes 0-1023/<total>", and a server that ignores
+        // the range answers 200 with the plain "Content-Length".
         return try {
-            val response = app.head(link.url, headers = requestHeaders(link), timeout = PROBE_TIMEOUT_MS / 1000)
-            val contentLength = response.headers["Content-Length"]?.toLongOrNull()?.takeIf { it > 0L }
-            if (contentLength != null) {
-                listOf(ProbedQuality(0, 0, null, link.url, parseQualityFromLinkName(link.name) ?: "Original Quality", contentLength, "prog-${link.url.hashCode()}"))
-            } else {
-                Log.w(TAG, "Progressive HEAD probe returned no usable Content-Length; using fallback")
-                fallback(link)
+            val headerBuilder = Headers.Builder()
+            requestHeaders(link).forEach { (name, value) -> headerBuilder.add(name, value) }
+            // 1 KB is enough: the answer's headers carry the whole file's length
+            val rangeBytes = 1024L
+            headerBuilder.set("Range", "bytes=0-${rangeBytes - 1}")
+            // a private client with short timeouts: the size must never hold a row hostage
+            val client = OkHttpClient.Builder()
+                .connectTimeout(8, TimeUnit.SECONDS)
+                .readTimeout(8, TimeUnit.SECONDS)
+                .build()
+            val request = Request.Builder()
+                .url(link.url)
+                .headers(headerBuilder.build())
+                .build()
+            val response = client.newCall(request).execute()
+            response.use { probe ->
+                val rangedTotal = probe.header("Content-Range")
+                    ?.substringAfterLast('/')?.trim()?.toLongOrNull()?.takeIf { total -> total > 0L }
+                // a 200 answer is the whole file only when its length is more than the
+                // requested range — a 1 KB answer is a page or a refused link, not a video
+                val plainTotal = probe.header("Content-Length")
+                    ?.trim()?.toLongOrNull()?.takeIf { total -> total > rangeBytes }
+                val contentLength = rangedTotal ?: plainTotal?.takeIf { probe.code == 200 }
+                if (probe.isSuccessful && contentLength != null) {
+                    listOf(ProbedQuality(0, 0, null, link.url, parseQualityFromLinkName(link.name) ?: "Original Quality", contentLength, "prog-${link.url.hashCode()}"))
+                } else {
+                    Log.w(TAG, "Progressive size probe got code ${probe.code} and no usable length; using fallback")
+                    fallback(link)
+                }
             }
         } catch (e: Exception) {
-            Log.w(TAG, "Progressive HEAD probe failed; using fallback", e)
+            Log.w(TAG, "Progressive size probe failed; using fallback", e)
             fallback(link)
         }
     }

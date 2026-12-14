@@ -24,6 +24,8 @@ import com.lagradost.cloudstream3.R
 import com.lagradost.cloudstream3.USER_AGENT
 import com.lagradost.cloudstream3.SubtitleFile
 import com.lagradost.cloudstream3.ui.APIRepository
+import com.lagradost.cloudstream3.ui.player.merge.SourceGroups
+import com.lagradost.cloudstream3.ui.result.languageKey
 import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.ExtractorLinkType
 import com.lagradost.cloudstream3.utils.parseHlsAudioBandwidth
@@ -169,6 +171,9 @@ object DirectDownloadManager {
     val activeDownloads: StateFlow<Map<String, DirectDownloadItem>> = _activeDownloads.asStateFlow()
 
     private val downloadJobs = ConcurrentHashMap<String, Job>()
+    // V90: why a download was handed back to startDownload as "refused —
+    // get a fresh link" (401/403/404, or an answer that is not the video)
+    private val pendingRetryReason = ConcurrentHashMap<String, String>()
     private val activeConnections = ConcurrentHashMap<String, MutableSet<HttpURLConnection>>()
     private val posterCache = ConcurrentHashMap<String, Bitmap>()
     private val downloadScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -289,6 +294,7 @@ object DirectDownloadManager {
         downloadJobs[downloadId] = downloadScope.launch {
             var currentLink = downloadLink
             var resolveAttempt = 0
+            pendingRetryReason.remove(downloadId)
             while (currentCoroutineContext().isActive) {
                 val contentType = if (!isHls(currentLink) && !isDash(currentLink)) {
                     checkContentType(currentLink)
@@ -336,11 +342,42 @@ object DirectDownloadManager {
                         executeDownload(context.applicationContext, downloadId, currentLink)
                     }
                 }
-                if (result) return@launch
-                if (result || reResolveLink == null || resolveAttempt >= MAX_RESOLVE_RETRIES) return@launch
+                if (result) {
+                    pendingRetryReason.remove(downloadId)
+                    return@launch
+                }
+                // V90: result == false means the link was refused as expired or
+                // private (401/403/404) or did not answer with the video, and the
+                // item was deliberately left un-marked so a fresh link could be
+                // fetched first. Without a way to get one — or once the
+                // attempts are used up — this used to return in silence, and
+                // the download sat on "downloading" forever (Raj: "please fix
+                // the download, we tried multiple times but it's still
+                // same"). It is now marked Failed with the reason, so the
+                // Retry button shows and the reason can be read.
+                val resolver: (suspend () -> ExtractorLink?)? = reResolveLink
+                    ?: if (dataUrl.isNullOrBlank()) {
+                        null
+                    } else {
+                        { freshDownloadLink(dataUrl, apiName, currentLink) }
+                    }
+                if (resolver == null || resolveAttempt >= MAX_RESOLVE_RETRIES) {
+                    val reason = pendingRetryReason.remove(downloadId)
+                        ?: "The link was refused (expired or private)."
+                    val message = "$reason No working link could be found. Open the title and start the download again."
+                    Log.e(TAG, "No fresh link for ${item.title}; failing: $message")
+                    updateItem(downloadId) {
+                        it.copy(
+                            status = DirectDownloadStatus.FAILED,
+                            error = message,
+                        )
+                    }
+                    showFailedNotification(downloadId, message)
+                    return@launch
+                }
                 resolveAttempt++
                 Log.e("DL_404", "🔄 Attempting re-resolve (attempt $resolveAttempt/$MAX_RESOLVE_RETRIES)")
-                val freshLink = reResolveLink() ?: run {
+                val freshLink = resolver() ?: run {
                     Log.e("DL_404", "❌ Re-resolve returned null")
                     updateItem(downloadId) { it.copy(status = DirectDownloadStatus.FAILED, error = "Could not refresh download link. Please try again.") }
                     showFailedNotification(downloadId, "Could not refresh download link. Please try again.")
@@ -348,6 +385,7 @@ object DirectDownloadManager {
                 }
                 Log.e("DL_404", "✅ Got fresh link: ${freshLink.url.take(150)}")
                 currentLink = freshLink
+                pendingRetryReason.remove(downloadId)
                 updateItem(downloadId) {
                     it.copy(
                         url = cleanDownloadUrl(freshLink.url),
@@ -531,6 +569,52 @@ object DirectDownloadManager {
                 appendLine()
             }
         }
+    }
+
+    /**
+     * V90: a FRESH link for a download whose link was refused. The links the
+     * Download Options sheet shows can be minutes old — they are resolved
+     * when the title page opens and kept for the whole app session — so a
+     * refused link needs NEW links from the provider, not the same URL
+     * again (Raj: "please fix the download, we tried multiple times but
+     * it's still same"). The episode's links are resolved once more; only
+     * links of the language that was chosen are considered, and one from
+     * ANOTHER server is preferred, in Kino's server order (Kino V1, then
+     * V2, then the rest), the same quality first. When only the failed
+     * server answers, its link is used as long as its URL really changed.
+     * Null when nothing new could be resolved.
+     */
+    private suspend fun freshDownloadLink(dataUrl: String, apiName: String, failed: ExtractorLink): ExtractorLink? {
+        val api = APIHolder.getApiFromNameNull(apiName) ?: return null
+        val resolved = mutableListOf<ExtractorLink>()
+        runCatching {
+            APIRepository(api).loadLinks(
+                data = dataUrl,
+                isCasting = false,
+                subtitleCallback = { },
+                callback = { candidate -> resolved += candidate },
+            )
+        }.onFailure { Log.w(TAG, "Could not resolve fresh links: ${it.message}") }
+        val failedServer = SourceGroups.serverToken(failed.name, failed.url)
+        val failedLanguage = failed.languageKey()
+        // only links of the chosen language, with a URL that is really new
+        val fresh = resolved
+            .filter {
+                it.type != ExtractorLinkType.TORRENT && it.type != ExtractorLinkType.MAGNET &&
+                    it.url != failed.url && it.languageKey() == failedLanguage
+            }
+            .distinctBy { it.url }
+        if (fresh.isEmpty()) return null
+        fun serverOf(candidate: ExtractorLink): String = SourceGroups.serverToken(candidate.name, candidate.url)
+        data class LinkRank(val server: Int, val quality: Int) : Comparable<LinkRank> {
+            override fun compareTo(other: LinkRank): Int = compareValuesBy(this, other, LinkRank::server, LinkRank::quality)
+        }
+        fun rank(candidate: ExtractorLink): LinkRank = LinkRank(
+            SourceGroups.serverTier(serverOf(candidate)),
+            if (candidate.quality == failed.quality) 0 else 1,
+        )
+        return fresh.filter { serverOf(it) != failedServer }.minByOrNull { rank(it) }
+            ?: fresh.minByOrNull { rank(it) }
     }
 
     fun pauseDownload(downloadId: String) {
@@ -726,22 +810,43 @@ object DirectDownloadManager {
                                 downloadDashVideo(context, downloadId, link, item)
                             }
                         }
-                        throw IOException(
-                            "Server reports only ${formatFileSize(responseLength)}. " +
-                                "Refusing to save a non-video response."
+                        // V90: a small answer that is not a playlist is an expired
+                        // or refused link, not a broken download — it is handed
+                        // back for a FRESH link (another server first) instead of
+                        // failing the download at once.
+                        throw ExpiredLinkException(
+                            "Server sent only ${formatFileSize(responseLength)} instead of the video. The link has most likely expired."
                         )
                     }
                     if (!isVideoResponse(contentType, connection.url.toString())) {
-                        connection.disconnect()
-                        if (isHlsContentType(contentType)) {
-                            Log.e(TAG, "Direct response is an HLS manifest; retrying through the HLS downloader")
-                            return downloadHlsVideo(context, downloadId, link, item)
+                        // V90: a server that answers 200 with a real file but an
+                        // unhelpful type ("application/octet-stream",
+                        // "binary/octet-stream", "application/x-…") on a link
+                        // the provider has already verified as a video IS the
+                        // video. Only an answer that names itself as a page,
+                        // text, a picture, a playlist or a DASH manifest is
+                        // refused or re-routed; a small body was sniffed above.
+                        val namesItselfAsNotVideo = contentType.startsWith("text/", ignoreCase = true) ||
+                            contentType.contains("html", ignoreCase = true) ||
+                            contentType.contains("json", ignoreCase = true) ||
+                            contentType.startsWith("image/", ignoreCase = true)
+                        val unhelpfulType = !namesItselfAsNotVideo &&
+                            !isHlsContentType(contentType) &&
+                            !isDashContentType(contentType) &&
+                            (responseLength >= MIN_VALID_VIDEO_BYTES || responseLength < 0L)
+                        if (!unhelpfulType) {
+                            connection.disconnect()
+                            if (isHlsContentType(contentType)) {
+                                Log.e(TAG, "Direct response is an HLS manifest; retrying through the HLS downloader")
+                                return downloadHlsVideo(context, downloadId, link, item)
+                            }
+                            if (isDashContentType(contentType)) {
+                                Log.e(TAG, "Direct response is a DASH/XML manifest; retrying through the DASH downloader")
+                                return downloadDashVideo(context, downloadId, link, item)
+                            }
+                            throw IOException("Server returned '${contentType.take(60)}', not a video. The link is likely expired or requires different headers.")
                         }
-                        if (isDashContentType(contentType)) {
-                            Log.e(TAG, "Direct response is a DASH/XML manifest; retrying through the DASH downloader")
-                            return downloadDashVideo(context, downloadId, link, item)
-                        }
-                        throw IOException("Server returned '${contentType.take(60)}', not a video. The link is likely expired or requires different headers.")
+                        Log.w(TAG, "Content type '${contentType.take(40)}' does not name the video; the ${responseLength}-byte answer is downloaded as the video")
                     }
                     val append = when {
                         existingBytes <= 0L -> false
@@ -825,6 +930,10 @@ object DirectDownloadManager {
                     if (attempt >= MAX_RETRIES) throw IOException("Download timed out after $MAX_RETRIES attempts.", error)
                     delay(2_000L * attempt)
                 } catch (error: IOException) {
+                    // V90: an expired or refused link is not retried on the same
+                    // URL five times over — only a fresh link can fix it, so it
+                    // goes back to startDownload at once
+                    if (error is ExpiredLinkException || isRetryableExpiry(error)) throw error
                     attempt++
                     if (attempt >= MAX_RETRIES) throw error
                     delay(2_000L * attempt)
@@ -843,7 +952,9 @@ throw IOException("Download failed after $MAX_RETRIES attempts.")
         } catch (error: Exception) {
             // Return retryable HTTP expiry/auth failures to startDownload so it can
             // obtain a fresh signed URL before marking the item failed.
-            val retryable = error.message?.contains(Regex("\\b(401|403|404)\\b")) == true
+            val retryable = error is ExpiredLinkException ||
+                error.message?.contains(Regex("\\b(401|403|404)\\b")) == true
+            if (retryable) pendingRetryReason[downloadId] = readableDownloadError(error)
             if (!retryable) {
                 Log.e(TAG, "Download failed: ${item.title}", error)
                 updateItem(downloadId) { it.copy(status = DirectDownloadStatus.FAILED, error = error.message) }
@@ -1265,6 +1376,7 @@ throw IOException("Download failed after $MAX_RETRIES attempts.")
             File(getDownloadDir(context), "${sanitizeFileName(item.fileName)}.audio.part").delete()
             File(getDownloadDir(context), "${sanitizeFileName(item.fileName)}.audio.part.segments").deleteRecursively()
             Log.e("HLS_FIX", "HLS download failed: ${error.message}", error)
+            if (isRetryableExpiry(error)) pendingRetryReason[downloadId] = readableDownloadError(error)
             if (isRetryableExpiry(error)) {
                 Log.e("DL_404", "❌ HLS request failed with an expired/authenticated URL", error)
                 return false
@@ -1511,6 +1623,7 @@ throw IOException("Download failed after $MAX_RETRIES attempts.")
             videoFile.delete()
             audioFile.delete()
             muxedFile.delete()
+            if (isRetryableExpiry(error)) pendingRetryReason[downloadId] = readableDownloadError(error)
             if (isRetryableExpiry(error)) {
                 Log.e("DL_404", "❌ DASH manifest/segment request failed with an expired/authenticated URL", error)
                 return false
@@ -1907,6 +2020,9 @@ throw IOException("Download failed after $MAX_RETRIES attempts.")
         error.message?.contains(Regex("\\b(401|403|404)\\b")) == true
 
     private enum class ManifestType { HLS, DASH }
+
+    // V90: an answer a FRESH link can fix — startDownload fetches one and retries
+    private class ExpiredLinkException(message: String) : IOException(message)
 
     private fun detectManifestType(file: File): ManifestType? = runCatching {
         val sample = file.inputStream().use { input ->

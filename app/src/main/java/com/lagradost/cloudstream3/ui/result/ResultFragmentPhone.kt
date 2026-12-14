@@ -521,7 +521,13 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
         lifecycleScope.launch(Dispatchers.IO) {
             try {
                 val api = APIHolder.getApiFromNameNull(apiName) ?: return@launch
-                val links = cachedLinks.ifEmpty {
+                // V90: the links are ALWAYS resolved again (Raj: "please fix
+                // the download, we tried multiple times but it's still same").
+                // The cached ones only fill the sheet for the moment the
+                // fresh ones need — they can be minutes old by now, and a
+                // signed link that old is refused. Each fresh link
+                // re-renders the sheet, exactly as it did on a first open.
+                val links = run {
                     val resolved = mutableListOf<ExtractorLink>()
                     val data = ep.data.takeIf { !APIRepository.isInvalidData(it) } ?: pageUrl
                     APIRepository(api).loadLinks(

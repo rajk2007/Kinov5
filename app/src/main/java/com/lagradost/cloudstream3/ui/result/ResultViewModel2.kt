@@ -395,17 +395,20 @@ fun LoadResponse.getId(): Int {
  *  ages, U/A 7+, U/A 13+, U/A 16+, A = adults only — "just the U U/A A
  *  then age +"). A plain "UA" or "U/A", the certificate from before the
  *  age markers existed, reads "U/A 13+". A rating from another country
- *  still becomes the matching age. */
+ *  still becomes the matching age.
+ *  V90: U and A carry their age too (Raj: "for U and A show then like
+ *  this U 1+ and A 18+"): U is for all ages, so "U 1+"; A is for adults
+ *  only, so "A 18+". */
 fun tmdbCertToAge(cert: String): String? {
     val c = cert.trim().uppercase().replace(" ", "").replace("/", "")
     return when {
         // Indian ratings
-        c == "U" -> "U"
+        c == "U" -> "U 1+"
         c == "UA" -> "U/A 13+"
         c == "UA7+" -> "U/A 7+"
         c == "UA13+" -> "U/A 13+"
         c == "UA16+" -> "U/A 16+"
-        c == "A" -> "A"
+        c == "A" -> "A 18+"
         // US ratings
         c == "G" || c == "TV-G" || c == "TV-Y" -> "12+"
         c == "PG" || c == "TV-PG" || c == "TV-Y7" -> "12+"

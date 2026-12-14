@@ -336,6 +336,15 @@ class KinoHomeFragment : Fragment() {
                     MainActivity.nextSearchQuery = movie.displayTitle()
                     activity?.findViewById<BottomNavigationView>(R.id.nav_view)?.selectedItemId = R.id.navigation_search
                 }
+            } catch (_: kotlinx.coroutines.CancellationException) {
+                // V90: "tap anywhere to cancel" on the "Finding …" overlay
+                // cancels this job (Raj: "when I tap anywhere it takes me to
+                // search screen so fix so it stays in home screen"). The
+                // cancellation used to land in the catch below — a
+                // CancellationException is an Exception — and that branch
+                // opens the search screen as its fallback. A cancelled
+                // lookup is not a failure: nothing is opened, the finally
+                // block closes the overlay and the home stays as it is.
             } catch (insideError: Exception) {
                 // V67: the guard lives INSIDE the coroutine. A throw from
                 // KinoTapResolver.resolve no longer kills the process (the

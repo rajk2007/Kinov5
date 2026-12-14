@@ -45,6 +45,11 @@ class ExceptionHandler(
 ) : Thread.UncaughtExceptionHandler {
 
     override fun uncaughtException(thread: Thread, error: Throwable) {
+        // V90: when the PREVIOUS crash happened. last_error is rewritten on
+        // every crash, so its modification time is that moment. Read before
+        // this crash overwrites the file.
+        val now = System.currentTimeMillis()
+        val previousCrashAt = runCatching { errorFile.lastModified() }.getOrDefault(0L)
         try {
             val threadId = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA) {
                 thread.threadId()
@@ -60,11 +65,38 @@ class ExceptionHandler(
             }
         } catch (_: FileNotFoundException) {
         }
+        // V90: the app "kept reopening from the splash" (Raj). This handler
+        // is the ONLY code that reopens the app, and it used to do so for
+        // every uncaught exception on EVERY thread. A crash on a background
+        // thread (a download, a probe, a plugin's own worker) does not take
+        // the screen down, so it is now logged and the app keeps running;
+        // the trace is still written to kino_crash.txt by the Kino crash
+        // handler before it chains here. A crash on the MAIN thread, or a
+        // fatal error such as OutOfMemoryError on any thread, still
+        // restarts the app — but never twice within MIN_RESTART_GAP_MS, so
+        // a crash that repeats on every start can no longer bounce between
+        // the splash and the app: the second one ends the process instead.
+        val mainThread = thread === android.os.Looper.getMainLooper().thread
+        val fatal = error is Error
+        val crashedJustNow = previousCrashAt > 0L && now - previousCrashAt < MIN_RESTART_GAP_MS
+        if (!mainThread && !fatal) {
+            android.util.Log.e("ExceptionHandler", "Background thread ${thread.name} died; the app keeps running", error)
+            return
+        }
+        if (crashedJustNow) {
+            android.util.Log.e("ExceptionHandler", "Crashed again ${now - previousCrashAt}ms after the previous crash; not restarting", error)
+            exitProcess(1)
+        }
         try {
             onError()
         } catch (_: Exception) {
         }
         exitProcess(1)
+    }
+
+    private companion object {
+        // two crashes closer together than this are one crash loop
+        const val MIN_RESTART_GAP_MS = 30_000L
     }
 }
 

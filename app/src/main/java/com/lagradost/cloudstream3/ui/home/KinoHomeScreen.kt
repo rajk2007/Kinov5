@@ -10,6 +10,8 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -56,6 +58,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -68,6 +71,8 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -100,13 +105,26 @@ private val KinoRed = Color(0xFFE50914)
 // screen width (2:3 portrait); the neighbours shrink to HERO_SIDE_SCALE,
 // darken to HERO_SIDE_ALPHA, turn by the rotation below and slide this
 // share of the card width in under the front card.
-private const val HERO_CARD_WIDTH_FRACTION = 0.58f
-private const val HERO_SIDE_SCALE = 0.80f
-private const val HERO_SIDE_ALPHA = 0.55f
+// V90 (Raj: "the neighboring posters are currently too wide and flat.
+// Give them a slight perspective angle and reduce their brightness.
+// Keep the center poster dominant"): the front card grows to 64% of the
+// screen, the neighbours shrink further, are dimmer, are tucked further
+// under the front card and turn more — and the camera comes closer
+// (HERO_CAMERA_DISTANCE), which is what makes the turn READ as
+// perspective. With the old camera at 4.5 card widths the far edge of a
+// turned poster was barely smaller than its near edge, so the neighbours
+// looked like flat, shrunken cards.
+private const val HERO_CARD_WIDTH_FRACTION = 0.64f
+private const val HERO_SIDE_SCALE = 0.70f
+private const val HERO_SIDE_ALPHA = 0.40f
 // NEGATIVE: the left poster turns so its right (inner) edge and the right
 // poster its left (inner) edge come toward the viewer, like the reference.
-private const val HERO_SIDE_ROTATION_DEGREES = -34f
-private const val HERO_SIDE_TUCK_FRACTION = 0.27f
+private const val HERO_SIDE_ROTATION_DEGREES = -44f
+// the perspective camera's distance from the card, in card widths: the
+// closer it is, the more the near edge of a turned poster grows and its
+// far edge shrinks
+private const val HERO_CAMERA_DISTANCE = 2.4f
+private const val HERO_SIDE_TUCK_FRACTION = 0.36f
 // the deck turns by itself every 4.5s; one turn takes 0.7s
 private const val HERO_FLIP_DWELL_MS = 4_500L
 private const val HERO_FLIP_ANIM_MS = 700
@@ -305,15 +323,29 @@ private fun HeroBanner(
     // seconds"). A finger on the pager pauses the clock — the loop waits
     // for the scroll to settle — and the whole dwell restarts after the
     // swipe, so the deck never jumps under the user's thumb.
+    // V90: the first touch STOPS the self-turning for the rest of this
+    // visit (Raj: "when I touch any poster from auto scroll header it
+    // stops auto scrolling"). Before, only a RUNNING scroll paused the
+    // clock: a finger resting on a poster did not, so the deck turned
+    // away under it, and the turning always came back a moment after a
+    // swipe. heroAutoTurnStopped latches on the first finger down
+    // anywhere on the deck (the pointerInput on the box below) and from
+    // then on the loop only waits; the deck turns by itself again the
+    // next time the home is opened.
+    val heroAutoTurnStopped = remember { mutableStateOf(false) }
     LaunchedEffect(items.size) {
         if (items.size > 1) {
             while (true) {
+                if (heroAutoTurnStopped.value) {
+                    delay(HERO_FLIP_DWELL_MS)
+                    continue
+                }
                 if (pagerState.isScrollInProgress) {
                     delay(120)
                     continue
                 }
                 delay(HERO_FLIP_DWELL_MS)
-                if (!pagerState.isScrollInProgress) {
+                if (!heroAutoTurnStopped.value && !pagerState.isScrollInProgress) {
                     pagerState.animateScrollToPage(
                         pagerState.currentPage + 1,
                         animationSpec = tween(HERO_FLIP_ANIM_MS)
@@ -323,10 +355,11 @@ private fun HeroBanner(
         }
     }
     val context = LocalContext.current
-    // V88: the front card is 58% of the screen width (a 2:3 poster). The
-    // pager's side padding is exactly the other 42%, so every page slot is
-    // the card's width and the two neighbours are centred under the left
-    // and the right edge of the screen, peeking out beside the front card.
+    // V88: the front card is most of the screen width (a 2:3 poster —
+    // V90: 64%). The pager's side padding is exactly the rest, so every
+    // page slot is the card's width and the two neighbours are centred
+    // under the left and the right edge of the screen, peeking out beside
+    // the front card.
     val screenWidth = LocalConfiguration.current.screenWidthDp
     val cardWidth = (screenWidth * HERO_CARD_WIDTH_FRACTION).dp
     val sidePeek = (screenWidth * (1f - HERO_CARD_WIDTH_FRACTION) / 2f).dp
@@ -343,7 +376,20 @@ private fun HeroBanner(
             .fillMaxWidth()
             .padding(top = 10.dp, bottom = 12.dp)
     ) {
-        Box {
+        // V90: any finger down on the deck — on a poster or on the gap
+        // beside one — latches the auto-turn off (heroAutoTurnStopped). It
+        // watches in the Initial pass and consumes nothing, so the pager
+        // still swipes and a poster still opens on tap exactly as before.
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .pointerInput(Unit) {
+                    awaitEachGesture {
+                        awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                        heroAutoTurnStopped.value = true
+                    }
+                }
+        ) {
             HorizontalPager(
                 state = pagerState,
                 modifier = Modifier.fillMaxWidth(),
@@ -362,7 +408,7 @@ private fun HeroBanner(
                             val turn = ((pagerState.currentPage - page) +
                                 pagerState.currentPageOffsetFraction).coerceIn(-1f, 1f)
                             val depth = abs(turn)
-                            cameraDistance = size.width * 4.5f
+                            cameraDistance = size.width * HERO_CAMERA_DISTANCE
                             val scale = 1f - (1f - HERO_SIDE_SCALE) * depth
                             scaleX = scale
                             scaleY = scale
@@ -508,11 +554,14 @@ private fun HeroBanner(
                     val active = index == currentPage
                     Box(
                         modifier = Modifier
-                            .size(width = if (active) 20.dp else 6.dp, height = 6.dp)
-                            .clip(RoundedCornerShape(3.dp))
+                            // V90: the active page keeps its white pill; the
+                            // other dots are smaller and fainter (Raj: "make
+                            // the inactive dots smaller and more subtle")
+                            .size(width = if (active) 20.dp else 4.dp, height = if (active) 6.dp else 4.dp)
+                            .clip(RoundedCornerShape(if (active) 3.dp else 2.dp))
                             .background(
                                 if (active) Color.White
-                                else Color.White.copy(alpha = 0.28f)
+                                else Color.White.copy(alpha = 0.18f)
                             )
                     )
                 }
@@ -754,7 +803,7 @@ private fun LoadingHome() {
         ) {
             Box(
                 modifier = Modifier
-                    .fillMaxWidth(0.58f)
+                    .fillMaxWidth(0.64f)
                     .aspectRatio(2f / 3f)
                     .clip(RoundedCornerShape(24.dp))
                     .background(bone)
