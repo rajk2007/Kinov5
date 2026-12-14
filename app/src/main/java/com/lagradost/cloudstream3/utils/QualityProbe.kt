@@ -191,6 +191,25 @@ private const val SNIFF_PACKET_PROBES = 30
 private const val UNMEASURED_VARIANT_CAP = 6
 private const val UNMEASURED_MARGIN_MS = 2_000L
 private const val UNMEASURED_MIN_BUDGET_MS = 2_000L
+    // V92: a bandwidth-only variant whose real size could not be
+    // frame-measured gets its height ESTIMATED from its declared
+    // bandwidth, so the sheet still lists every tier the stream has
+    // (Raj: "some languages still show only 1080p, but this never
+    // happens with anime"). Anime manifests declare RESOLUTION= on
+    // every variant, so this path never runs for them; the
+    // bandwidth-only manifests that some live-action languages serve
+    // now resolve to real tiers instead of collapsing to one row.
+    // The ladder is the standard HLS encoding bandwidth-to-height
+    // mapping (peak bandwidth, bits per second).
+    private fun estimateHeightFromBandwidth(bandwidth: Int): Int = when {
+        bandwidth >= 15_000_000 -> 2160
+        bandwidth >= 8_000_000 -> 1440
+        bandwidth >= 4_000_000 -> 1080
+        bandwidth >= 2_000_000 -> 720
+        bandwidth >= 800_000 -> 480
+        bandwidth > 0 -> 360
+        else -> 0
+    }
     private val sessionCache = ConcurrentHashMap<String, List<ProbedQuality>>()
     private val probeResultCache = ConcurrentHashMap<String, CachedProbe>()
     private val sizeCache = ConcurrentHashMap<String, Long>()
@@ -1046,17 +1065,49 @@ private const val UNMEASURED_MIN_BUDGET_MS = 2_000L
             jobs.values.forEach { job -> if (!job.isCompleted) job.cancel() }
             jobs.mapValues { (_, job) -> runCatching { job.await() }.getOrNull() }
         }
+        // V92: a bandwidth-only variant whose real size could not be
+        // frame-measured is no longer DROPPED. If the manifest declared its
+        // bandwidth, estimate its height from that bandwidth (the standard
+        // HLS ladder) and keep the row — so a manifest with bandwidth-only
+        // 480p/720p/1080p variants lists all three tiers instead of
+        // collapsing to the single variant that carried RESOLUTION= (Raj:
+        // "some languages still show only 1080p, but this never happens
+        // with anime"). Only a variant with neither a measurement NOR a
+        // bandwidth is dropped; a row whose estimated height duplicates a
+        // height already claimed (by a measured row or an earlier
+        // estimated one) is dropped too, so the sheet never lists the same
+        // tier twice. seenHeights carries the heights claimed so far
+        // (parsed is sorted by height descending, so the measured rows
+        // are processed first).
+        val seenHeights = mutableSetOf<Int>()
         val resolved = parsed.mapNotNull { row ->
             val size = sizes[row.variantUrl]
             when {
-                row.height > 0 -> row
-                size == null -> null
-                else -> row.copy(
-                    width = size.first,
-                    height = size.second,
-                    label = qualityLabel(size.first, size.second),
-                    selectionKey = "hls-measured-${size.second}-${row.variantUrl.hashCode()}",
-                )
+                row.height > 0 -> {
+                    seenHeights.add(row.height)
+                    row
+                }
+                size == null -> {
+                    val bw = row.bandwidth
+                    val estimated = if (bw != null && bw > 0) estimateHeightFromBandwidth(bw) else 0
+                    if (estimated > 0 && seenHeights.add(estimated)) {
+                        row.copy(
+                            width = 0,
+                            height = estimated,
+                            label = qualityLabel(0, estimated),
+                            selectionKey = "hls-bw-${estimated}-${row.variantUrl.hashCode()}",
+                        )
+                    } else null
+                }
+                else -> {
+                    seenHeights.add(size.second)
+                    row.copy(
+                        width = size.first,
+                        height = size.second,
+                        label = qualityLabel(size.first, size.second),
+                        selectionKey = "hls-measured-${size.second}-${row.variantUrl.hashCode()}",
+                    )
+                }
             }
         }
         return resolved.ifEmpty { parsed.filter { it.height > 0 } }

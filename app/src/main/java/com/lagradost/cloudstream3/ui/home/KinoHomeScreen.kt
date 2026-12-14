@@ -10,6 +10,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import android.util.Log
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -59,11 +60,15 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.graphics.radialGradient
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
@@ -96,35 +101,57 @@ import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.round
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 private val KinoBackground = Color(0xFF080808)
 private val KinoSurface = Color(0xFF14161C)
 private val KinoRed = Color(0xFFE50914)
 
-// V88: the hero DECK's geometry. The front poster is this share of the
-// screen width (2:3 portrait); the neighbours shrink to HERO_SIDE_SCALE,
-// darken to HERO_SIDE_ALPHA, turn by the rotation below and slide this
-// share of the card width in under the front card.
-// V90 (Raj: "the neighboring posters are currently too wide and flat.
-// Give them a slight perspective angle and reduce their brightness.
-// Keep the center poster dominant"): the front card grows to 64% of the
-// screen, the neighbours shrink further, are dimmer, are tucked further
-// under the front card and turn more — and the camera comes closer
-// (HERO_CAMERA_DISTANCE), which is what makes the turn READ as
-// perspective. With the old camera at 4.5 card widths the far edge of a
-// turned poster was barely smaller than its near edge, so the neighbours
-// looked like flat, shrunken cards.
-private const val HERO_CARD_WIDTH_FRACTION = 0.64f
-private const val HERO_SIDE_SCALE = 0.70f
-private const val HERO_SIDE_ALPHA = 0.40f
-// NEGATIVE: the left poster turns so its right (inner) edge and the right
-// poster its left (inner) edge come toward the viewer, like the reference.
-private const val HERO_SIDE_ROTATION_DEGREES = -44f
-// the perspective camera's distance from the card, in card widths: the
-// closer it is, the more the near edge of a turned poster grows and its
-// far edge shrinks
-private const val HERO_CAMERA_DISTANCE = 2.4f
-private const val HERO_SIDE_TUCK_FRACTION = 0.36f
+// V92 (Raj's reference screenshot — a genuine 3D Coverflow): the hero is
+// FIVE posters arranged in three layers of depth, all sharing one central
+// horizontal axis, OVERLAPPING like a deck of cards — not arranged side by
+// side. The layers, from the foreground back:
+//   CENTER — the active poster, the largest card, perfectly centred, fully
+//     visible, fully lit, the highest z-index, the deepest shadow.
+//   INNER sides (one immediately left, one right) — sit BEHIND the center
+//     card, heavily overlapped by it, clearly visible. Smaller (76% of the
+//     center's size), turned 40 degrees in perspective (outer edges toward
+//     the viewer), dimmed to 55% alpha, z-index below the center.
+//   OUTER sides (one beyond each inner) — sit BEHIND the inner pair,
+//     further toward the screen edges, partially visible and visually
+//     recessed. Smaller still (58%), turned 50 degrees, dimmed to 22%,
+//     z-index below the inner pair — they read as receding into the
+//     background, not merely shrinking.
+// The center card is 60% of the screen width (dominant without being
+// excessive); the pager's slot is the center card's width, and the side
+// padding centres the active page. The layer transforms below move the
+// side cards in and out from there — the inner cards slide 62% of a slot
+// toward the front (heavy overlap under the center card), the outer cards
+// 78% (carrying their outer ends toward the screen edge).
+private const val HERO_CENTER_WIDTH_FRACTION = 0.60f
+private const val HERO_INNER_SCALE = 0.76f
+private const val HERO_OUTER_SCALE = 0.58f
+private const val HERO_INNER_ALPHA = 0.55f
+private const val HERO_OUTER_ALPHA = 0.22f
+// the inner cards turn 40 degrees, the outer cards 50 — progressive
+// perspective: each layer back is turned more, so the cards READ as
+// receding into the background. Applied as rotation * offset (the signed
+// slot distance), so the LEFT card and the RIGHT card mirror: the left
+// card's outer LEFT edge comes toward the viewer, the right card's outer
+// RIGHT edge comes toward the viewer.
+private const val HERO_INNER_ROTATION_DEGREES = 40f
+private const val HERO_OUTER_ROTATION_DEGREES = 50f
+// the perspective camera's distance from the card, in card widths: 2.0 is
+// CLOSE, so the near edge of a turned poster grows markedly and its far
+// edge shrinks — the turn reads as real 3D depth, not a flat skew.
+private const val HERO_CAMERA_DISTANCE = 2.0f
+// how far each layer slides toward the front, per CARD SLOT: the inner
+// cards slide 62% of a slot (a 76%-size card at 62% tuck overlaps the
+// center card by ~half its width — heavy overlap, as in the reference);
+// the outer cards slide 78% of a slot, carrying their outer ends to the
+// screen edge while they stay clear of the inner pair.
+private const val HERO_INNER_TUCK_FRACTION = 0.62f
+private const val HERO_OUTER_TUCK_FRACTION = 0.78f
 // the deck turns by itself every 4.5s; one turn takes 0.7s
 private const val HERO_FLIP_DWELL_MS = 4_500L
 private const val HERO_FLIP_ANIM_MS = 700
@@ -325,13 +352,17 @@ private fun HeroBanner(
     // swipe, so the deck never jumps under the user's thumb.
     // V90: the first touch STOPS the self-turning for the rest of this
     // visit (Raj: "when I touch any poster from auto scroll header it
-    // stops auto scrolling"). Before, only a RUNNING scroll paused the
-    // clock: a finger resting on a poster did not, so the deck turned
-    // away under it, and the turning always came back a moment after a
-    // swipe. heroAutoTurnStopped latches on the first finger down
-    // anywhere on the deck (the pointerInput on the box below) and from
-    // then on the loop only waits; the deck turns by itself again the
-    // next time the home is opened.
+    // stops auto scrolling"). heroAutoTurnStopped latches on the first
+    // finger down anywhere on the deck (the pointerInput on the box below)
+    // and from then on the loop only waits; the deck turns by itself
+    // again the next time the home is opened.
+    // V92 (Raj: "when I open the app [and] don't touch any poster for 2 to
+    // 3 seconds then it relaunches KINO from start or splash screen"): the
+    // relaunch window matched this loop's 4.5s clock, and a poster tap
+    // (which latches the loop OFF) prevented it — so the animated turn
+    // itself is now wrapped in runCatching: whatever the pager throws
+    // during a turn is logged and the clock ticks on; nothing from this
+    // loop can reach the crash handler.
     val heroAutoTurnStopped = remember { mutableStateOf(false) }
     LaunchedEffect(items.size) {
         if (items.size > 1) {
@@ -346,10 +377,14 @@ private fun HeroBanner(
                 }
                 delay(HERO_FLIP_DWELL_MS)
                 if (!heroAutoTurnStopped.value && !pagerState.isScrollInProgress) {
-                    pagerState.animateScrollToPage(
-                        pagerState.currentPage + 1,
-                        animationSpec = tween(HERO_FLIP_ANIM_MS)
-                    )
+                    runCatching {
+                        pagerState.animateScrollToPage(
+                            pagerState.currentPage + 1,
+                            animationSpec = tween(HERO_FLIP_ANIM_MS)
+                        )
+                    }.onFailure { turnError ->
+                        Log.e("KinoHero", "auto-turn failed; the clock ticks on", turnError)
+                    }
                 }
             }
         }
@@ -361,8 +396,15 @@ private fun HeroBanner(
     // under the left and the right edge of the screen, peeking out beside
     // the front card.
     val screenWidth = LocalConfiguration.current.screenWidthDp
-    val cardWidth = (screenWidth * HERO_CARD_WIDTH_FRACTION).dp
-    val sidePeek = (screenWidth * (1f - HERO_CARD_WIDTH_FRACTION) / 2f).dp
+    // V92: the COVERFLOW's geometry. The center card is 60% of the screen
+    // width (dominant without being excessive); the inner cards are 76% of
+    // its size and the outer cards 58%. The pager's slot is the CENTER
+    // card's width; the side padding centres the active page, and the
+    // layer transforms below move the side cards in and out from there —
+    // the inner cards slide under the center card, the outer cards beyond
+    // them, all sharing one central horizontal axis.
+    val cardWidth = (screenWidth * HERO_CENTER_WIDTH_FRACTION).dp
+    val sidePeek = (screenWidth * (1f - HERO_CENTER_WIDTH_FRACTION) / 2f).dp
     val cardShape = RoundedCornerShape(22.dp)
     // V87 kept: derivedStateOf — only this read (and the dots below) re-run
     // when the front page changes; the pager and its cards never
@@ -380,9 +422,31 @@ private fun HeroBanner(
         // beside one — latches the auto-turn off (heroAutoTurnStopped). It
         // watches in the Initial pass and consumes nothing, so the pager
         // still swipes and a poster still opens on tap exactly as before.
+        // V92: the scope the tap-to-select below scrolls with, and the
+        // ATMOSPHERE of the reference — a soft red radial glow behind the
+        // stack, brightest under the center poster, melting into the
+        // AMOLED black. It is drawn BEHIND the pager, so the cards and
+        // their own shadows sit on top of it.
+        val scope = rememberCoroutineScope()
         Box(
             modifier = Modifier
                 .fillMaxWidth()
+                .drawBehind {
+                    drawRoundRect(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                Color(0x26E50914),
+                                Color(0x0DE50914),
+                                Color(0x00E50914),
+                            ),
+                            center = Offset(size.width / 2f, size.height * 0.42f),
+                            radius = size.width * 0.75f,
+                        ),
+                        topLeft = Offset(0f, -size.height * 0.15f),
+                        size = Size(size.width, size.height * 1.3f),
+                        cornerRadius = CornerRadius(0f),
+                    )
+                }
                 .pointerInput(Unit) {
                     awaitEachGesture {
                         awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
@@ -395,39 +459,116 @@ private fun HeroBanner(
                 modifier = Modifier.fillMaxWidth(),
                 contentPadding = PaddingValues(horizontal = sidePeek),
                 pageSpacing = 0.dp,
-                beyondViewportPageCount = 1
+                beyondViewportPageCount = 2
             ) { page ->
                 val item = items[page % items.size]
                 Box(
                     modifier = Modifier
-                        // the front card and the one sliding out to its left
-                        // draw ON TOP of the neighbours they tuck under
-                        .zIndex(if (page <= pagerState.currentPage) 1f else 0f)
+                        // V92: z-index STRICTLY BY DEPTH — the center card
+                        // is highest (3), the inner sides next (2), the
+                        // outer slivers lowest (1), so every card tucks
+                        // under the ones nearer the center. Read live from
+                        // the page offset, so a swipe raises and lowers
+                        // the layers as the cards travel.
+                        .zIndex(3f - abs(pagerState.currentPage + pagerState.currentPageOffsetFraction - page).coerceAtMost(2f))
                         .graphicsLayer {
-                            // + = this page sits left of the front card, - = right of it.
-                            val turn = ((pagerState.currentPage - page) +
-                                pagerState.currentPageOffsetFraction).coerceIn(-1f, 1f)
-                            val depth = abs(turn)
+                            // V92: the signed, LIVE distance of this card
+                            // from the front of the deck, in card slots.
+                            // +1 = the card immediately LEFT of the front,
+                            // -1 = immediately right, +2/-2 = the outer
+                            // slivers. It changes continuously while the
+                            // pager settles, so every layer property below
+                            // is a smooth function of the swipe — cards
+                            // morph between the outer, inner and center
+                            // states as they travel, never stepping.
+                            val offset = ((pagerState.currentPage +
+                                pagerState.currentPageOffsetFraction) - page).coerceIn(-2f, 2f)
+                            val depth = abs(offset)
+                            // how far past the inner rung this card is:
+                            // 0 at the inner state, 1 at the outer state.
+                            val sideFraction = (depth - 1f).coerceIn(0f, 1f)
                             cameraDistance = size.width * HERO_CAMERA_DISTANCE
-                            val scale = 1f - (1f - HERO_SIDE_SCALE) * depth
+                            // the SIZE ladder: center 100%, inner sides
+                            // 76%, outer sides 58%, interpolated continuously
+                            // between the rungs so a swipe morphs the cards
+                            // between layers.
+                            val scale = when {
+                                depth >= 1f -> HERO_INNER_SCALE -
+                                    (HERO_INNER_SCALE - HERO_OUTER_SCALE) * sideFraction
+                                else -> 1f - (1f - HERO_INNER_SCALE) * depth
+                            }
                             scaleX = scale
                             scaleY = scale
-                            // turn each neighbour so the edge nearest the FRONT
-                            // card comes toward the viewer (a positive rotationY
-                            // sends a layer's right edge away from the viewer)
-                            rotationY = HERO_SIDE_ROTATION_DEGREES * turn
-                            // slide the neighbours in under the front card
-                            translationX = turn * size.width * HERO_SIDE_TUCK_FRACTION
-                            // background posters: slightly darker, still visible
-                            alpha = 1f - (1f - HERO_SIDE_ALPHA) * depth
+                            // the ROTATION ladder: the inner cards turn 40
+                            // degrees with their OUTER edges toward the
+                            // viewer and their inner edges receding behind
+                            // the center card; the outer slivers turn 50 —
+                            // more, so they read as receding further into
+                            // the background. The SIGN of the offset mirrors
+                            // the side (left card positive, right card
+                            // negative); the magnitude is the ladder value,
+                            // NOT offset times it (that would double the
+                            // outer card to 100 degrees).
+                            val rotation = when {
+                                depth >= 1f -> HERO_INNER_ROTATION_DEGREES +
+                                    (HERO_OUTER_ROTATION_DEGREES - HERO_INNER_ROTATION_DEGREES) * sideFraction
+                                else -> HERO_INNER_ROTATION_DEGREES * depth
+                            }
+                            rotationY = rotation * (if (offset >= 0f) 1f else -1f)
+                            // the TUCK ladder: the inner cards slide 62% of
+                            // a slot toward the front (heavy overlap under
+                            // the center card — they read as BEHIND it); the
+                            // outer cards slide 78% of a slot, carrying
+                            // their outer ends toward the screen edge while
+                            // the inner pair stays clearly visible. The sign
+                            // mirrors the side: the LEFT card slides right
+                            // (under the center), the RIGHT card slides left.
+                            val tuck = when {
+                                depth >= 1f -> HERO_INNER_TUCK_FRACTION +
+                                    (HERO_OUTER_TUCK_FRACTION - HERO_INNER_TUCK_FRACTION) * sideFraction
+                                else -> HERO_INNER_TUCK_FRACTION * depth
+                            }
+                            translationX = offset * size.width * tuck
+                            // the BRIGHTNESS ladder: the center is fully
+                            // lit, the inner sides dim to 55%, the outer
+                            // slivers to 22% — the unmistakable hierarchy
+                            // of the reference, the outer cards receding
+                            // into shadow.
+                            val alpha = when {
+                                depth >= 1f -> HERO_INNER_ALPHA -
+                                    (HERO_INNER_ALPHA - HERO_OUTER_ALPHA) * sideFraction
+                                else -> 1f - (1f - HERO_INNER_ALPHA) * depth
+                            }
+                            this.alpha = alpha
                             shape = cardShape
                             clip = true
-                            shadowElevation = 10.dp.toPx()
+                            // the SHADOW ladder: the center card casts the
+                            // deepest shadow (18dp), each layer behind it
+                            // casts less — another depth cue.
+                            shadowElevation = (18f - 6f * depth).dp.toPx()
                         }
                         .width(cardWidth)
                         .aspectRatio(2f / 3f)
                         .background(Color(0xFF101014))
-                        .clickable { onMovieClick(item.movie) }
+                        .clickable {
+                            // V92 (Raj: "support tapping visible posters to
+                            // select them"): a tap on a card that is not at
+                            // the front scrolls IT to the front instead of
+                            // opening it; the front card opens as before.
+                            if (pagerState.currentPage == page) {
+                                onMovieClick(item.movie)
+                            } else {
+                                heroAutoTurnStopped.value = true
+                                scope.launch {
+                                    runCatching {
+                                        pagerState.animateScrollToPage(
+                                            page,
+                                            animationSpec = tween(HERO_FLIP_ANIM_MS)
+                                        )
+                                    }
+                                }
+                            }
+                        }
                 ) {
                     // V89: the sharpest poster THIS card can show (Raj:
                     // "make the poster 4k or the highest quality it can
@@ -803,7 +944,7 @@ private fun LoadingHome() {
         ) {
             Box(
                 modifier = Modifier
-                    .fillMaxWidth(0.64f)
+                    .fillMaxWidth(0.60f)
                     .aspectRatio(2f / 3f)
                     .clip(RoundedCornerShape(24.dp))
                     .background(bone)

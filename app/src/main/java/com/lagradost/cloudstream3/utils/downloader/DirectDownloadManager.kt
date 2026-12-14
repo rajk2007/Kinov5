@@ -1196,9 +1196,16 @@ throw IOException("Download failed after $MAX_RETRIES attempts.")
                     validateFirstSegment = true,
                 ).also {
                     if (!currentCoroutineContext().isActive) throw CancellationException()
+                    // V92: downloadSegmentsParallel already re-fetched every
+                    // missing segment and paused on a dead network, so a gap
+                    // that is still here after it means the link itself is
+                    // dead — ExpiredLinkException hands the download back
+                    // for a FRESH link.
                     require(segments.indices.all { index ->
                         File(resolvedSegmentDir, "segment_$index$segmentExtension").let { it.isFile && it.length() > 0L }
-                    }) { "One or more HLS segments failed to download." }
+                    }) {
+                        "HLS segments are still missing after the retry pass; the link has most likely expired."
+                    }
                 }
             } catch (error: Exception) {
                 DownloadLog.phase("video-failed: ${error.javaClass.simpleName}: ${error.message}")
@@ -1376,8 +1383,12 @@ throw IOException("Download failed after $MAX_RETRIES attempts.")
             File(getDownloadDir(context), "${sanitizeFileName(item.fileName)}.audio.part").delete()
             File(getDownloadDir(context), "${sanitizeFileName(item.fileName)}.audio.part.segments").deleteRecursively()
             Log.e("HLS_FIX", "HLS download failed: ${error.message}", error)
-            if (isRetryableExpiry(error)) pendingRetryReason[downloadId] = readableDownloadError(error)
-            if (isRetryableExpiry(error)) {
+            // V92: ExpiredLinkException (a segment that survived the retry
+            // pass) is an expiry too — it goes back for a fresh link, with
+            // its reason recorded.
+            val hlsExpired = error is ExpiredLinkException || isRetryableExpiry(error)
+            if (hlsExpired) pendingRetryReason[downloadId] = readableDownloadError(error)
+            if (hlsExpired) {
                 Log.e("DL_404", "❌ HLS request failed with an expired/authenticated URL", error)
                 return false
             }
@@ -1526,6 +1537,84 @@ throw IOException("Download failed after $MAX_RETRIES attempts.")
                 }
             }
 
+        // V92 (Raj: "Download Failed — One or more HLS segments failed to
+        // download"): a segment that exhausted its 3 inline attempts used to
+        // be dropped SILENTLY, the loop finished, and the caller's
+        // completeness check then failed the whole download with no retry,
+        // no fresh link and no reason. The missing segments are now
+        // re-fetched here, one at a time with a growing backoff:
+        //  - the network is gone (networkFailure was set) -> the download
+        //    is PAUSED, segments kept, "Tap resume when you're back online"
+        //    — exactly like the audio phase above;
+        //  - a segment that keeps failing is an expired or refused link ->
+        //    ExpiredLinkException, which startDownload answers with a
+        //    FRESH link (another server first) and a re-run that skips the
+        //    segments already on disk;
+        //  - only a fresh link that still cannot be resolved ends FAILED
+        //    with a readable reason.
+        if (segmentUrls.indices.any { index -> segmentFile(index).let { !it.isFile || it.length() <= 0L } }) {
+            networkFailure.get()?.let { dead ->
+                if (downloadJobs[downloadId] != null) {
+                    updateItem(downloadId) {
+                        it.copy(
+                            status = DirectDownloadStatus.PAUSED,
+                            speed = "",
+                            eta = "",
+                            error = "Network connection lost — download paused. Tap resume when you're back online.",
+                        )
+                    }
+                    persistDownloads(force = true)
+                    throw CancellationException("paused: network lost during segments")
+                }
+            }
+            val missing = segmentUrls.indices.filter { index ->
+                segmentFile(index).let { !it.isFile || it.length() <= 0L }
+            }
+            Log.e(TAG, "HLS_STEP=segment_retry missing=${missing.size}/${segmentUrls.size}")
+            missing.forEach { index ->
+                var waited = 0L
+                while (currentCoroutineContext().isActive) {
+                    val existing = segmentFile(index)
+                    if (existing.isFile && existing.length() > 0L) break
+                    try {
+                        val bytes = requestHls(segmentUrls[index], headers, downloadId).body
+                        if (bytes.isNotEmpty()) {
+                            writeHlsFile(existing, bytes, "HLS_STEP=write_segment")
+                            completed.incrementAndGet()
+                            totalBytes.addAndGet(bytes.size.toLong())
+                            break
+                        }
+                    } catch (e: Exception) {
+                        if (e is CancellationException) throw e
+                        Log.e(TAG, "HLS_STEP=segment_retry_failed index=${index + 1} ${e::class.simpleName}: ${e.message}")
+                        if (isNetworkError(e)) networkFailure.compareAndSet(null, e)
+                    }
+                    waited += 4_000L
+                    if (waited >= 20_000L) break
+                    delay(4_000L)
+                }
+            }
+            val stillMissing = segmentUrls.indices.count { index ->
+                segmentFile(index).let { !it.isFile || it.length() <= 0L }
+            }
+            if (stillMissing > 0 && currentCoroutineContext().isActive) {
+                if (networkFailure.get() != null && downloadJobs[downloadId] != null) {
+                    updateItem(downloadId) {
+                        it.copy(
+                            status = DirectDownloadStatus.PAUSED,
+                            speed = "",
+                            eta = "",
+                            error = "Network connection lost — download paused. Tap resume when you're back online.",
+                        )
+                    }
+                    persistDownloads(force = true)
+                    throw CancellationException("paused: network lost during segments")
+                }
+                throw ExpiredLinkException(
+                    "$stillMissing of ${segmentUrls.size} HLS segments could not be downloaded. The link has most likely expired."
+                )
+            }
+        }
         if (!keepSegments) {
             try {
                 requireWritableDirectory(outputFile.parentFile, "HLS_STEP=concat")

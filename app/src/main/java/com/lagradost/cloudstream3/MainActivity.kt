@@ -1358,6 +1358,12 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
         } catch (e: Exception) {
             e.printStackTrace()
         }
+        // V92: the crash-loop counter clears once this start has stood up
+        // for a minute — a real session is never a crash loop, and the
+        // next crash starts the rapid-restart count from zero again.
+        android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+            CloudStreamApp.exceptionHandler?.clearRapidRestarts()
+        }, 60_000L)
         setLastError(this)
 
         val settingsForProvider = SettingsJson()

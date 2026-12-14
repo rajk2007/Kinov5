@@ -45,11 +45,7 @@ class ExceptionHandler(
 ) : Thread.UncaughtExceptionHandler {
 
     override fun uncaughtException(thread: Thread, error: Throwable) {
-        // V90: when the PREVIOUS crash happened. last_error is rewritten on
-        // every crash, so its modification time is that moment. Read before
-        // this crash overwrites the file.
         val now = System.currentTimeMillis()
-        val previousCrashAt = runCatching { errorFile.lastModified() }.getOrDefault(0L)
         try {
             val threadId = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA) {
                 thread.threadId()
@@ -65,26 +61,42 @@ class ExceptionHandler(
             }
         } catch (_: FileNotFoundException) {
         }
-        // V90: the app "kept reopening from the splash" (Raj). This handler
-        // is the ONLY code that reopens the app, and it used to do so for
-        // every uncaught exception on EVERY thread. A crash on a background
-        // thread (a download, a probe, a plugin's own worker) does not take
-        // the screen down, so it is now logged and the app keeps running;
-        // the trace is still written to kino_crash.txt by the Kino crash
-        // handler before it chains here. A crash on the MAIN thread, or a
-        // fatal error such as OutOfMemoryError on any thread, still
-        // restarts the app — but never twice within MIN_RESTART_GAP_MS, so
-        // a crash that repeats on every start can no longer bounce between
-        // the splash and the app: the second one ends the process instead.
+        // V92 (Raj: "when I open the app [and] don't touch any poster for 2
+        // to 3 seconds then it relaunches KINO from start or splash screen
+        // and it keeps happening until I tap any poster in that 2 to 3
+        // seconds"): the V90 guard read the previous crash's time from
+        // last_error, but MainActivity DELETES that file on every normal
+        // startup, so each crash of the loop saw "no previous crash" and
+        // restarted — the guard never had a chance. The rapid-restart
+        // counter now lives in DataStore, which nothing deletes:
+        //   kino_crash_last_at — when the last crash restart happened;
+        //   kino_crash_rapid_starts — how many restarts in a row landed
+        //     within CRASH_LOOP_GAP_MS of each other.
+        // Three rapid restarts in a row means the app cannot stand up: the
+        // handler logs, clears the counter and ends the process WITHOUT
+        // relaunching — the loop is broken. A start that survives 60
+        // seconds clears the counter, so a normal session never builds one
+        // up.
+        val lastAt = CloudStreamApp.Companion.getKey<Long>(KINO_CRASH_LAST_AT) ?: 0L
+        val rapid = CloudStreamApp.Companion.getKey<Int>(KINO_CRASH_RAPID_STARTS) ?: 0
+        val inLoop = lastAt > 0L && now - lastAt < CRASH_LOOP_GAP_MS
+        val loopCount = if (inLoop) rapid + 1 else 1
+        runCatching {
+            CloudStreamApp.Companion.setKey(KINO_CRASH_LAST_AT, now)
+            CloudStreamApp.Companion.setKey(KINO_CRASH_RAPID_STARTS, loopCount)
+        }
         val mainThread = thread === android.os.Looper.getMainLooper().thread
         val fatal = error is Error
-        val crashedJustNow = previousCrashAt > 0L && now - previousCrashAt < MIN_RESTART_GAP_MS
         if (!mainThread && !fatal) {
             android.util.Log.e("ExceptionHandler", "Background thread ${thread.name} died; the app keeps running", error)
             return
         }
-        if (crashedJustNow) {
-            android.util.Log.e("ExceptionHandler", "Crashed again ${now - previousCrashAt}ms after the previous crash; not restarting", error)
+        if (loopCount >= 3) {
+            android.util.Log.e(
+                "ExceptionHandler",
+                "Crash loop: restart $loopCount within ${CRASH_LOOP_GAP_MS / 1000}s; not relaunching (Raj's 2-3s splash loop)",
+                error,
+            )
             exitProcess(1)
         }
         try {
@@ -94,9 +106,23 @@ class ExceptionHandler(
         exitProcess(1)
     }
 
+    /** V92: called once an app start has stood up for a minute — a real
+     *  session is never a crash loop, so the next crash counts from zero.
+     *  Called by MainActivity through CloudStreamApp.exceptionHandler. */
+    fun clearRapidRestarts() {
+        runCatching {
+            CloudStreamApp.Companion.removeKey(KINO_CRASH_LAST_AT)
+            CloudStreamApp.Companion.removeKey(KINO_CRASH_RAPID_STARTS)
+        }
+    }
+
     private companion object {
-        // two crashes closer together than this are one crash loop
-        const val MIN_RESTART_GAP_MS = 30_000L
+        // V92: the crash-loop counter. Two rapid restarts are tolerated
+        // (a flaky link, a one-off provider crash); the third is a loop
+        // and gets no relaunch.
+        private const val CRASH_LOOP_GAP_MS = 45_000L
+        private const val KINO_CRASH_LAST_AT = "kino_crash_last_at"
+        private const val KINO_CRASH_RAPID_STARTS = "kino_crash_rapid_starts"
     }
 }
 
