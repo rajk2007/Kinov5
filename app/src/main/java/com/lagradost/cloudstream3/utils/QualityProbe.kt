@@ -1,5 +1,8 @@
 package com.lagradost.cloudstream3.utils
 
+import android.media.MediaDataSource
+import android.media.MediaExtractor
+import android.media.MediaFormat
 import android.util.Log
 import android.util.Xml
 import com.lagradost.cloudstream3.USER_AGENT
@@ -14,11 +17,16 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import okhttp3.Headers
+import okhttp3.OkHttpClient
+import okhttp3.Request
 import org.xmlpull.v1.XmlPullParser
+import java.io.ByteArrayOutputStream
 import java.io.StringReader
 import java.net.URI
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
 
 /** A quality discovered from the media stream rather than from an extractor link name. */
 /** V63: height token in a variant URL — ".../480p/index.m3u8", "..._720p.m3u8". */
@@ -34,6 +42,9 @@ data class ProbedQuality(
     val label: String,
     val estimatedSizeBytes: Long? = null,
     val selectionKey: String,
+    // V88: the tier measured from the stream's OWN video frames (for a
+    // stream whose playlist declares no resolution) — e.g. "1080p".
+    val measuredLabel: String? = null,
 )
 
 fun heightToQualityLabel(height: Int): String = qualityLabel(0, height)
@@ -167,6 +178,12 @@ object QualityProbe {
     private const val PROBE_TIMEOUT_MS = 20_000L
     private data class CachedProbe(val at: Long, val qualities: List<ProbedQuality>)
     private const val PROBE_CACHE_TTL_MS = 10 * 60_000L
+// V88: the real-size sniff reads at most this many bytes of the init
+// segment and of the first media segment, and probes at most this many
+// packets before giving up.
+private const val SNIFF_INIT_CAP_BYTES = 512 * 1024
+private const val SNIFF_SEGMENT_CAP_BYTES = 768 * 1024
+private const val SNIFF_PACKET_PROBES = 30
     private val sessionCache = ConcurrentHashMap<String, List<ProbedQuality>>()
     private val probeResultCache = ConcurrentHashMap<String, CachedProbe>()
     private val sizeCache = ConcurrentHashMap<String, Long>()
@@ -409,7 +426,32 @@ object QualityProbe {
         }
         val parsed = results.distinctBy { it.selectionKey }.sortedByDescending { it.height }
         Log.e(TAG, "found variants=${parsed.size} heights=${parsed.map { it.height }}")
-        return parsed.ifEmpty { fallback(link) }.also { qualities ->
+        // V88: a playlist that declares NO resolution (one plain media
+        // playlist, or a single variant without RESOLUTION) gets its real
+        // size measured from the first video bytes. The download sheet
+        // used to label such a row "Auto (up to 1080p)" from other rows'
+        // numbers — this row now carries the tier it really delivers.
+        val measured = if (parsed.any { it.height > 0 }) {
+            null
+        } else {
+            measureRealVideoSize(link, parsed.singleOrNull()?.variantUrl)
+        }
+        val measuredRows = measured?.let { (width, height) ->
+            val word = qualityLabel(width, height).substringBefore(' ')
+            listOf(
+                ProbedQuality(
+                    width = 0,
+                    height = 0,
+                    bandwidth = null,
+                    variantUrl = link.url,
+                    label = word,
+                    estimatedSizeBytes = null,
+                    selectionKey = "measured-${width}x${height}-${link.url.hashCode()}",
+                    measuredLabel = word
+                )
+            )
+        }
+        return (measuredRows ?: parsed).ifEmpty { fallback(link) }.also { qualities ->
             probeResultCache[link.url] = CachedProbe(System.currentTimeMillis(), qualities)
         }
     }
@@ -791,6 +833,132 @@ object QualityProbe {
         put("User-Agent", link.headers["User-Agent"] ?: USER_AGENT)
         if (link.referer.isNotBlank()) put("Referer", link.referer)
     }
+
+    /**
+     * V88: measures the REAL video size of an HLS stream that declares no
+     * resolution. The probe already holds the playlist text, so this only
+     * fetches the leading bytes of the init segment (fMP4) and of the
+     * first media segment and hands them to Android's MediaExtractor,
+     * which reads the width and height straight from the video track.
+     * Encrypted or exotic segments simply return null — the caller then
+     * keeps whatever the playlist declared.
+     */
+    private suspend fun measureRealVideoSize(link: ExtractorLink, variantUrl: String?): Pair<Int, Int>? {
+        val ownPlaylist = playlistTextCache[link.url] ?: return null
+        val baseUrl: String
+        val mediaPlaylist: String
+        if (ownPlaylist.contains("#EXT-X-STREAM-INF")) {
+            // a one-variant master: its media playlist was fetched by the probe
+            val variant = variantUrl ?: return null
+            baseUrl = variant
+            mediaPlaylist = playlistTextCache[variant] ?: return null
+        } else {
+            baseUrl = link.url
+            mediaPlaylist = ownPlaylist
+        }
+        return withContext(Dispatchers.IO) {
+            runCatching { sniffVideoSize(link, baseUrl, mediaPlaylist) }.getOrNull()
+        }
+    }
+
+    /** V88: the first video bytes of a media playlist through Android's MediaExtractor. */
+    private fun sniffVideoSize(link: ExtractorLink, baseUrl: String, playlist: String): Pair<Int, Int>? {
+        val headers = requestHeaders(link)
+        // fMP4 streams name their init segment (the moov box) in #EXT-X-MAP
+        val initUri = Regex("""#EXT-X-MAP:[^\r\n]*?URI="([^"]+)"""")
+            .find(playlist)?.groupValues?.get(1)?.let { resolve(baseUrl, it.trim()) }
+        // the first media segment is the first non-tag line after an #EXTINF
+        val segmentUri = playlist.lineSequence()
+            .map { it.trim() }
+            .dropWhile { !it.startsWith("#EXTINF") }
+            .firstOrNull { it.isNotEmpty() && !it.startsWith("#") }
+            ?.let { resolve(baseUrl, it) }
+            ?: return null
+        val bytes = ByteArrayOutputStream()
+        listOfNotNull(
+            initUri?.let { it to SNIFF_INIT_CAP_BYTES },
+            segmentUri to SNIFF_SEGMENT_CAP_BYTES
+        ).forEach { (url, cap) ->
+            val chunk = fetchLeadingBytes(url, headers, cap) ?: return null
+            bytes.write(chunk, 0, chunk.size)
+        }
+        val data = bytes.toByteArray()
+        if (data.isEmpty()) return null
+        val source = object : MediaDataSource() {
+            override fun readAt(position: Long, buffer: ByteArray, offset: Int, size: Int): Int {
+                if (position >= data.size) return -1
+                val available = minOf(size, data.size - position.toInt())
+                if (available <= 0) return -1
+                System.arraycopy(data, position.toInt(), buffer, offset, available)
+                return available
+            }
+
+            override fun getSize(): Long = data.size.toLong()
+
+            override fun close() = Unit
+        }
+        val extractor = MediaExtractor()
+        try {
+            extractor.setDataSource(source)
+            var size: Pair<Int, Int>? = null
+            // TS streams only reveal their tracks after a few packets
+            repeat(SNIFF_PACKET_PROBES) {
+                size = readVideoSize(extractor, size)
+                if (size != null) return size
+                if (!extractor.advance()) return null
+            }
+            return size
+        } finally {
+            runCatching { extractor.release() }
+        }
+    }
+
+    /** The largest video track size (rotation applied) the extractor knows so far. */
+    private fun readVideoSize(extractor: MediaExtractor, current: Pair<Int, Int>?): Pair<Int, Int>? {
+        var best = current
+        for (index in 0 until extractor.trackCount) {
+            val format = runCatching { extractor.getTrackFormat(index) }.getOrNull() ?: continue
+            val mime = format.getString(MediaFormat.KEY_MIME) ?: continue
+            if (!mime.startsWith("video/")) continue
+            val width = runCatching { format.getInteger(MediaFormat.KEY_WIDTH) }.getOrDefault(0)
+            val height = runCatching { format.getInteger(MediaFormat.KEY_HEIGHT) }.getOrDefault(0)
+            if (width <= 0 || height <= 0) continue
+            val rotated = runCatching { format.getInteger(MediaFormat.KEY_ROTATION) }.getOrDefault(0) % 180 != 0
+            val size = if (rotated) height to width else width to height
+            if (best == null || size.first * size.second > best.first * best.second) best = size
+        }
+        return best
+    }
+
+    /** V88: a ranged GET that reads at most [cap] bytes of [url]. */
+    private fun fetchLeadingBytes(url: String, headers: Map<String, String>, cap: Int): ByteArray? = runCatching {
+        val headerBuilder = Headers.Builder()
+        headers.forEach { (name, value) -> headerBuilder.add(name, value) }
+        headerBuilder.set("Range", "bytes=0-${cap - 1}")
+        // a private client with short timeouts: the sniff must never hold a row hostage
+        val client = OkHttpClient.Builder()
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(8, TimeUnit.SECONDS)
+            .build()
+        val request = Request.Builder()
+            .url(url)
+            .headers(headerBuilder.build())
+            .build()
+        client.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) return null
+            val input = response.body?.byteStream() ?: return null
+            val output = ByteArrayOutputStream()
+            val buffer = ByteArray(16 * 1024)
+            var total = 0
+            while (total < cap) {
+                val read = input.read(buffer, 0, minOf(buffer.size, cap - total))
+                if (read <= 0) break
+                output.write(buffer, 0, read)
+                total += read
+            }
+            output.toByteArray()
+        }
+    }.getOrNull()
 
     private fun fallback(link: ExtractorLink): List<ProbedQuality> = listOf(
         ProbedQuality(0, 0, null, link.url, "Auto (best available)", selectionKey = "fallback-${link.url.hashCode()}"),

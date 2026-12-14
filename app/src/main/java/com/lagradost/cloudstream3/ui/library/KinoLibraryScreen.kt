@@ -355,8 +355,12 @@ private fun ContinueWatchingCard(
     onLongPress: () -> Unit,
 ) {
     val view = LocalView.current
-    val completed = media.duration > 0L &&
-        (media.duration - media.position).coerceAtLeast(0L) <= media.duration * 5L / 100L
+    // V88: "Completed" only when the title is REALLY completed — the
+    // last minute at most (see isReallyCompleted). The old rule (95%
+    // watched) called a 3h25m movie "Completed" with 8 minutes left,
+    // while the details screen still offered "Resume · 8 minutes left"
+    // (Raj: "don't show completed until it's really completed").
+    val completed = isReallyCompleted(media)
     val progress = if (media.duration > 0L) (media.position.toFloat() / media.duration).coerceIn(0f, 1f) else 0f
     val displayedProgress = if (completed) 1f else progress
     Column(Modifier.width(165.dp).combinedClickable(
@@ -414,17 +418,33 @@ private fun ContinueWatchingCard(
 }
 
 private fun continueWatchingLabel(media: KinoLibraryItem): String {
-    // V85: a fully (or 95%+) watched movie/episode shows "Completed"
-    // instead of "0m left" (Raj: "if I have completed any movie or
-    // episode... instead of that continue watching pill show
-    // completed"). Anything in progress keeps the remaining-time label,
-    // and it never disappears while even 1 second is left.
+    // V85: a fully watched movie/episode shows "Completed" instead of
+    // "0m left" (Raj: "if I have completed any movie or episode... instead
+    // of that continue watching pill show completed"). Anything in
+    // progress keeps the remaining-time label, and it never disappears
+    // while even 1 second is left.
+    // V88: "fully watched" means REALLY completed (isReallyCompleted) —
+    // the old 95% rule marked a 3h25m movie completed at 8 minutes left.
     val remaining = (media.duration - media.position).coerceAtLeast(0L)
-    return if (media.duration > 0L && remaining <= media.duration * 5L / 100L) {
+    return if (isReallyCompleted(media)) {
         "Completed"
     } else {
         "${formatDuration(remaining)} left"
     }
+}
+
+/**
+ * V88: REALLY completed — no more than the last minute of the title is
+ * left (or the position is at/past the duration). The old rule was
+ * "95% watched", which for a 3h25m movie is 10 minutes before the end:
+ * the details screen said "Resume · 8 minutes left" while this card said
+ * "Completed" (Raj: "don't show completed until it's really completed").
+ * The one-minute allowance covers the final seconds a stream reports
+ * after its last frame.
+ */
+private fun isReallyCompleted(media: KinoLibraryItem): Boolean {
+    if (media.duration <= 0L) return false
+    return media.duration - media.position <= 60_000L
 }
 
 @Composable

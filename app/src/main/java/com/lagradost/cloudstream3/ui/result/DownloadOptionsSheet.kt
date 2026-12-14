@@ -426,23 +426,21 @@ fun DownloadOptionsSheet(
             // the probe's variants, then the link's OWN quality word
             // ("480p"/"720p" sibling names), then the static tag.
             val nameTier = parseKdesaQuality(link.name)
-            // V87: the Auto label trusts ONLY the probe's VERIFIED heights.
-            // The V86 sibling-set still read the NAMES — but every sibling
-            // name carries the provider's same blanket "1080p" tag, so the
-            // set max was still 1080 while the real stream reached
-            // 480p/720p (Raj's sheet kept saying "up to 1080p"). Name tags
-            // and static quality fields never feed the Auto label any
-            // more: the probe's real heights name the tier, and when the
-            // probe has none the row honestly says "best available".
-            // (nameTier/taggedTier stay declared for the trust-order
-            // history — unused locals are only warnings.)
-            val probeCap = probedQualities.values.flatten()
-                .filter { it.height > 0 }
-                .maxOfOrNull { it.height }
+            // V88: the row names ONE concrete tier and never says
+            // "Auto (up to …)" (Raj: "main thing it's still showing the
+            // auto upto 1080p still"). For a stream that declares no
+            // variants the probe now measures the real size of its own
+            // video (QualityProbe.measureRealVideoSize → measuredLabel);
+            // when that is not possible the link's OWN quality word and
+            // then its static tag name the tier. Nothing is borrowed from
+            // the other links any more — V87's sheet-wide height cap took
+            // "1080" from a different row of the sheet.
+            val measuredTier = qualities.firstOrNull { !it.measuredLabel.isNullOrBlank() }?.measuredLabel
             val topTier = when {
+                measuredTier != null -> measuredTier
                 probedTop != null -> Qualities.getStringByInt(heightToQualitiesInt(probedTop))
-                probeCap != null -> Qualities.getStringByInt(heightToQualitiesInt(probeCap))
-                else -> null
+                nameTier != null -> nameTier
+                else -> taggedTier
             }
             if (shouldOfferPresets) {
                 // V63: only the Auto row survives. The 480p/720p/1080p
@@ -467,7 +465,8 @@ fun DownloadOptionsSheet(
                     // tag does, the row trusts the probe instead.
                     QualityOption(
                         "${link.url}|preset-$height",
-                        if (height == 0) "Auto (${topTier?.let { "up to $it" } ?: "best available"})"
+                        // V88: a concrete tier, never "Auto (up to …)"
+                        if (height == 0) (topTier ?: "Original Quality")
                         else "${height}p",
                         0, height, link, link.url, null,
                     )
@@ -476,10 +475,10 @@ fun DownloadOptionsSheet(
                 val variantOptions = qualities.map { probed ->
                     QualityOption("${link.url}|${probed.selectionKey}", probed.label, probed.width, probed.height, link, probed.variantUrl, probed.estimatedSizeBytes)
                 }
-                if (getActualLinkType(link) == "HLS" && probedTop != null) {
+                if (getActualLinkType(link) == "HLS" && probedTop != null && variantOptions.size > 1) {
                     variantOptions + QualityOption(
                         "${link.url}|preset-0",
-                        "Auto (${topTier?.let { "up to $it" } ?: "best available"})",
+                        "Auto (best: ${topTier ?: "available"})",
                         0, 0, link, link.url, null,
                     )
                 } else variantOptions

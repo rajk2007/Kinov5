@@ -819,7 +819,8 @@ class PlayerView @JvmOverloads constructor(
         }
 
         if (duration != null && duration > 1 && position != null) {
-            val remainingTimeSeconds = (duration - position + 500) / 1000
+            // V88: the remaining time never goes negative ("-00:-10")
+            val remainingTimeSeconds = ((duration - position).coerceAtLeast(0L) + 500) / 1000
             @SuppressLint("SetTextI18n")
             timeLeft?.text = "-${DateUtils.formatElapsedTime(remainingTimeSeconds)}"
         }

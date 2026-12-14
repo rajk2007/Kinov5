@@ -212,9 +212,25 @@ class GeneratorPlayer : FullScreenPlayer() {
         val pool = if (allowed.isNotEmpty()) allowed else nonTorrent
         return pool.sortedWith(
             compareBy<Pair<ExtractorLink?, ExtractorUri?>> { (link, uri) ->
-                com.lagradost.cloudstream3.ui.player.merge.SourceGroups.serverTier(
-                    link?.source ?: link?.name ?: uri?.name.orEmpty()
-                )
+                // V88: the ladder reads the link's NAME. link.source is the
+                // API name ("HDHub4u") for every link, so the old compare
+                // ranked all of them as one unknown server (tier 999) and
+                // the "V1 first" order never happened (Raj: "always play
+                // content for small version — kino v1, if it's not
+                // available then kino v2, if that is not available also
+                // then the others"). The server is what is left of the
+                // name after the quality words are stripped ("1080p
+                // PlayDrive 1080p" -> "PlayDrive" -> Kino V1), the same
+                // chain SourceGroups.group() uses; a name with nothing
+                // left falls back to the URL host.
+                val linkName = link?.name ?: uri?.name.orEmpty()
+                val serverToken = com.lagradost.cloudstream3.ui.player.merge.SourceGroups.stripQuality(linkName)
+                    .ifBlank {
+                        (link?.url ?: uri?.uri?.toString().orEmpty())
+                            .substringAfter("://", "")
+                            .substringBefore("/")
+                    }
+                com.lagradost.cloudstream3.ui.player.merge.SourceGroups.serverTier(serverToken)
             }.thenBy { (link, uri) ->
                 com.lagradost.cloudstream3.ui.result.kinoLinkLanguageTier(link?.name ?: uri?.name)
             }

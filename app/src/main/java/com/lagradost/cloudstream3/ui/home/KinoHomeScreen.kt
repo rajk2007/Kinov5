@@ -2,8 +2,10 @@
 
 package com.lagradost.cloudstream3.ui.home
 
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -15,6 +17,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -56,8 +60,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.scale
@@ -65,13 +67,17 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -82,12 +88,29 @@ import coil3.request.ImageRequest
 import coil3.request.crossfade
 import com.lagradost.cloudstream3.api.MovieResult
 import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.round
 import kotlinx.coroutines.delay
 
-private val KinoBackground = Color(0xFF08090C)
+private val KinoBackground = Color(0xFF080808)
 private val KinoSurface = Color(0xFF14161C)
 private val KinoRed = Color(0xFFE50914)
+
+// V88: the hero DECK's geometry. The front poster is this share of the
+// screen width (2:3 portrait); the neighbours shrink to HERO_SIDE_SCALE,
+// darken to HERO_SIDE_ALPHA, turn by the rotation below and slide this
+// share of the card width in under the front card.
+private const val HERO_CARD_WIDTH_FRACTION = 0.58f
+private const val HERO_SIDE_SCALE = 0.80f
+private const val HERO_SIDE_ALPHA = 0.55f
+// NEGATIVE: the left poster turns so its right (inner) edge and the right
+// poster its left (inner) edge come toward the viewer, like the reference.
+private const val HERO_SIDE_ROTATION_DEGREES = -34f
+private const val HERO_SIDE_TUCK_FRACTION = 0.27f
+// the deck turns by itself every 4.5s; one turn takes 0.7s
+private const val HERO_FLIP_DWELL_MS = 4_500L
+private const val HERO_FLIP_ANIM_MS = 700
+private const val HERO_INFO_FADE_MS = 260
 
 @Composable
 fun KinoHomeScreen(
@@ -135,6 +158,25 @@ fun KinoHomeScreen(
                 // list's tail must clear the FLOATING pill (52dp capsule +
                 // 16dp clearance above the gesture inset) or the last row
                 // would rest behind the capsule.
+                // V88: position-free row keys. The old key started with the
+                // row INDEX, so the moment the early provider home was
+                // replaced by the full TMDB home every row got a new key
+                // and the whole list was torn down and rebuilt — the
+                // visible flash and scroll hitch (Raj: "it shows HDHub4u
+                // home screen then again instantly switch to tmdb").
+                // A key is now the row's type + title + first item, so a
+                // row that moves keeps its identity; a duplicate base key
+                // gets a #n suffix so LazyColumn can never crash on twins.
+                val rowKeys = remember(rows) {
+                    val seen = HashMap<String, Int>()
+                    rows.map { row ->
+                        val base = "${row.sectionType.name}:${row.title}:" +
+                            (row.items.firstOrNull()?.let { "${it.providerApiName}:${it.providerUrl ?: it.id}" } ?: "")
+                        val duplicates = seen[base] ?: 0
+                        seen[base] = duplicates + 1
+                        if (duplicates == 0) base else "$base#$duplicates"
+                    }
+                }
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxSize()
@@ -170,7 +212,7 @@ fun KinoHomeScreen(
                     if (networkState != KinoHomeViewModel.NetworkState.Online && !loading) {
                         item { NetworkHint(networkState) }
                     }
-                    itemsIndexed(rows, key = { index, row -> "${index}:${row.sectionType.name}:${row.title}" }) { _, row ->
+                    itemsIndexed(rows, key = { index, _ -> rowKeys[index] }) { _, row ->
                         when (row.sectionType) {
                             HomeSectionType.TOP10_TODAY -> Top10Section(row, onMovieClick)
                             // V77: GENRE_PICKS no longer emitted (see the
@@ -227,20 +269,24 @@ private fun HomeHeader(
 }
 
 /**
- * V57/V61: the header is FULL-BLEED — no side margins, no rounded
- * corners — and the banner's TOP and BOTTOM edges FADE AWAY into the
- * Kino black page background (a vertical scrim: fully Kino black at
- * both edges, clear through the middle). V60/V61: the header shows
- * the SAME POSTER the section rows use (movie.poster_path), now
- * CROPPED TO FILL the whole banner — edge to edge, NO empty side
- * spaces — and the banner is 50% of the screen tall (the user asked
- * for between 45% and 55%). The details stay ON the banner: the
- * current movie's NAME, YEAR, GENRE and RATING in
- * curved frosted-glass chips (GlassChip) pinned to the BOTTOM-LEFT
- * corner, following the movie on show. Auto-flip every 6s, white-pill
- * dots directly under the banner. A tap opens it.
+ * V88: the 3D STACKED POSTER DECK (Raj: "replace the traditional
+ * horizontal carousel with a 3D overlapping poster deck" — reference
+ * screenshot). The movie in front sits centred and large; the previous
+ * and the next movie stand BEHIND it, one on each side — smaller, dimmed
+ * and turned in perspective so the edge nearest the front poster is the
+ * closer one — and slide under it. A swipe (or the 4.5s auto-turn) brings
+ * the right poster forward to the centre while the front poster shrinks
+ * and tucks behind to the left: position, scale, rotation and alpha all
+ * follow the pager offset every frame, so it is a real cover-flow turn,
+ * never a flat slide.
+ * The movie information lives OUTSIDE the poster now, centred under the
+ * deck: year, title, then genre / duration / star-rating pills that
+ * crossfade over to the movie in front. A tap on a poster opens it.
+ * V83 kept: the pager loops forever (a huge virtual page count mapped
+ * onto the items by modulo), so the first poster always has the last one
+ * behind it on the left and the last has the first on its right.
  */
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 private fun HeroBanner(
     items: List<HeroBannerItem>,
@@ -248,19 +294,17 @@ private fun HeroBanner(
 ) {
     if (items.isEmpty()) return
 
-    // V83: the LOOPING pager (Raj: when the first poster shows, the left
-    // side is empty — "instead of left that empty place there the last
-    // poster and when the last poster appear it's right side is empty place
-    // the first poster there"). A huge virtual page count maps onto items
-    // by modulo and starts in the middle, so the FIRST poster always has
-    // the LAST peeking on its left and the LAST always has the FIRST
-    // peeking on its right — no empty peek anywhere, and swipes plus the
-    // auto-scroll run forever without a wrap jump.
+    // V83 kept: the pager LOOPS forever — a huge virtual page count maps
+    // onto the items by modulo and starts in the middle, so the first
+    // poster always has the last behind it on the left and the last has
+    // the first on its right; swipes and auto-turns never wrap-jump.
     val loopMultiple = 400
     val virtualCount = items.size * loopMultiple
     val pagerState = rememberPagerState(initialPage = virtualCount / 2, pageCount = { virtualCount })
-    // V46 clock kept, reshaped for the carousel: dwell 6s on a page, then
-    // flip to the next; a user drag settles first, then the clock restarts.
+    // V88: the deck turns by itself every 4.5s (Raj: "advance every ~4–5
+    // seconds"). A finger on the pager pauses the clock — the loop waits
+    // for the scroll to settle — and the whole dwell restarts after the
+    // swipe, so the deck never jumps under the user's thumb.
     LaunchedEffect(items.size) {
         if (items.size > 1) {
             while (true) {
@@ -268,60 +312,80 @@ private fun HeroBanner(
                     delay(120)
                     continue
                 }
-                delay(6_000)
+                delay(HERO_FLIP_DWELL_MS)
                 if (!pagerState.isScrollInProgress) {
-                    pagerState.animateScrollToPage(pagerState.currentPage + 1)
+                    pagerState.animateScrollToPage(
+                        pagerState.currentPage + 1,
+                        animationSpec = tween(HERO_FLIP_ANIM_MS)
+                    )
                 }
             }
         }
     }
     val context = LocalContext.current
-    // V82: the COVERFLOW carousel, the reference app's movie-chart header
-    // (Raj: "curved poster that are original movie poster but a little
-    // smaller with two sides covering two sides where it shows previous
-    // and upcoming poster"). The height comes from the CARD itself — a
-    // 2:3 portrait poster at 68% of the screen width — so the banner is
-    // "a little smaller" than the old full-bleed 50% slab, and every page
-    // is one ORIGINAL portrait poster on a big-rounded card.
-    val posterCardWidthFraction = 0.78f
-    val cardWidth = (LocalConfiguration.current.screenWidthDp * posterCardWidthFraction).dp
-    // V84: the peek SHRINKS with the bigger card (Raj: "make the auto
-    // scroll header little bigger so right and left side upcoming and
-    // previous movie doesn't get much space") — 68%→78% card, 16%→11%
-    // side peek, so the neighbours barely cover the sides.
-    val sidePeek = (LocalConfiguration.current.screenWidthDp * 0.11f).dp
+    // V88: the front card is 58% of the screen width (a 2:3 poster). The
+    // pager's side padding is exactly the other 42%, so every page slot is
+    // the card's width and the two neighbours are centred under the left
+    // and the right edge of the screen, peeking out beside the front card.
+    val screenWidth = LocalConfiguration.current.screenWidthDp
+    val cardWidth = (screenWidth * HERO_CARD_WIDTH_FRACTION).dp
+    val sidePeek = (screenWidth * (1f - HERO_CARD_WIDTH_FRACTION) / 2f).dp
+    val cardShape = RoundedCornerShape(22.dp)
+    // V87 kept: derivedStateOf — only this read (and the dots below) re-run
+    // when the front page changes; the pager and its cards never
+    // recompose for a page flip.
+    // V88: keyed on the list. fillHeroRuntimes replaces the list once the
+    // durations arrive, and a remembered lambda would otherwise keep reading
+    // the OLD list — the information row would never show a duration.
+    val current by remember(items) { derivedStateOf { items[pagerState.currentPage % items.size] } }
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .padding(top = 10.dp, bottom = 12.dp)
     ) {
-        // V82: the pager gets horizontal content padding so the CENTER
-        // card sits at 68% width while the PREVIOUS poster peeks from the
-        // left edge and the UPCOMING poster peeks from the right edge —
-        // the two sides covered by their neighbours, exactly like the
-        // reference. pageSpacing keeps a small dark gap between cards.
         Box {
             HorizontalPager(
                 state = pagerState,
                 modifier = Modifier.fillMaxWidth(),
                 contentPadding = PaddingValues(horizontal = sidePeek),
-                pageSpacing = 10.dp
+                pageSpacing = 0.dp,
+                beyondViewportPageCount = 1
             ) { page ->
                 val item = items[page % items.size]
                 Box(
                     modifier = Modifier
+                        // the front card and the one sliding out to its left
+                        // draw ON TOP of the neighbours they tuck under
+                        .zIndex(if (page <= pagerState.currentPage) 1f else 0f)
+                        .graphicsLayer {
+                            // + = this page sits left of the front card, - = right of it.
+                            val turn = ((pagerState.currentPage - page) +
+                                pagerState.currentPageOffsetFraction).coerceIn(-1f, 1f)
+                            val depth = abs(turn)
+                            cameraDistance = size.width * 4.5f
+                            val scale = 1f - (1f - HERO_SIDE_SCALE) * depth
+                            scaleX = scale
+                            scaleY = scale
+                            // turn each neighbour so the edge nearest the FRONT
+                            // card comes toward the viewer (a positive rotationY
+                            // sends a layer's right edge away from the viewer)
+                            rotationY = HERO_SIDE_ROTATION_DEGREES * turn
+                            // slide the neighbours in under the front card
+                            translationX = turn * size.width * HERO_SIDE_TUCK_FRACTION
+                            // background posters: slightly darker, still visible
+                            alpha = 1f - (1f - HERO_SIDE_ALPHA) * depth
+                            shape = cardShape
+                            clip = true
+                            shadowElevation = 10.dp.toPx()
+                        }
                         .width(cardWidth)
                         .aspectRatio(2f / 3f)
-                        .clip(RoundedCornerShape(24.dp))
-                        .background(KinoBackground)
+                        .background(Color(0xFF101014))
                         .clickable { onMovieClick(item.movie) }
                 ) {
-                    // V82: POSTER FIRST, CROPPED — the card is 2:3 portrait
-                    // like an original poster, so the portrait poster fills it
-                    // edge to edge with Crop (the landscape backdrop would
-                    // letterbox inside a portrait card). The provider items'
-                    // own poster is the fallback exactly as before. The V70
-                    // top/bottom fade scrim below is untouched.
+                    // V82/V87 kept: the SAME poster the section rows use
+                    // (w500), cropped to fill the card — light to decode,
+                    // so the deck turns without stutter.
                     AsyncImage(
                         model = ImageRequest.Builder(context)
                             .data(item.movie.poster_path ?: item.backdropUrl ?: item.movie.backdrop_path ?: "")
@@ -331,77 +395,77 @@ private fun HeroBanner(
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()
                     )
-                    // V57: the fade scrim, exactly the details screen
-                    // poster's fade: fully Kino black at the very top and
-                    // bottom edges, clear through the middle third — the
-                    // art blends into the page above and below, and the
-                    // bottom-left chips keep their contrast.
-                    Box(
-                        modifier = Modifier
-                            .matchParentSize()
-                            .background(
-                                Brush.verticalGradient(
-                                    // V70: the fade is MINIMAL — Raj wants the full
-                                    // poster visible. 12% at the top, 14% at the bottom,
-                                    // edge colors only 85% opaque so the art shows
-                                    // through the fade (the poster is Fit, the whole
-                                    // art is already on screen).
-                                    colorStops = arrayOf(
-                                        0.0f to KinoBackground.copy(alpha = 0.85f),
-                                        0.12f to Color.Transparent,
-                                        0.86f to Color.Transparent,
-                                        1.0f to KinoBackground.copy(alpha = 0.85f),
-                                    )
-                                )
-                            )
-                    )
                 }
             }
-            // V83: the TITLE IS GONE from the hero — it overlapped the
-            // poster's own art (Raj: "remove the name from the auto scroll
-            // header because it's over lapping"). The year · genre · ★
-            // rating chips stay exactly as they were ("the rating, genre
-            // and year are looking so good"), shifted a little lower
-            // (18dp → 8dp from the card bottom) but still clear of the
-            // dots indicator (the dots row carries its own 12dp top
-            // padding under the pager). A tap anywhere on the art opens
-            // details.
-            // V87: derivedStateOf — this page read used to recompose the
-            // WHOLE hero (glass chips, pager, dots) on every flip and
-            // settle frame; now only the chips re-read the page.
-            val current by remember { derivedStateOf { items[pagerState.currentPage % items.size] } }
-            // V60: the chips blur the poster — the same art the banner shows.
-            val glassArt = current.movie.poster_path ?: current.backdropUrl
-            // V82: the overlay sits INSIDE the center card's footprint —
-            // horizontal padding the width of the side peek plus a little
-            // more, so the chips read as pinned to the center card, clear
-            // of the peeking neighbours.
+        }
+        // V88: the movie information OUTSIDE the poster, centred under the
+        // deck (Raj: "move info outside the poster; below the active
+        // poster, centered: release year, movie title, genre, duration
+        // when available, rating with a star icon; update smoothly").
+        // It crossfades from the movie leaving the front to the one
+        // taking its place. The duration pill appears only when the
+        // runtime is known (KinoHomeViewModel.fillHeroRuntimes).
+        Crossfade(
+            targetState = current,
+            animationSpec = tween(HERO_INFO_FADE_MS),
+            label = "heroInfo"
+        ) { shown ->
+            val runtimeText = formatHeroRuntime(shown.runtime, shown.movie)
             Column(
                 modifier = Modifier
-                    .align(Alignment.BottomCenter)
                     .fillMaxWidth()
-                    .padding(horizontal = sidePeek + 8.dp)
-                    .padding(bottom = 5.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                    .padding(top = 16.dp, start = 20.dp, end = 20.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                if (current.year != null || current.genre != null || current.rating != null) {
-                    Row(
+                shown.year?.let { year ->
+                    Text(
+                        year,
+                        color = Color.White.copy(alpha = 0.6f),
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+                Text(
+                    shown.title,
+                    color = Color.White,
+                    fontSize = 22.sp,
+                    lineHeight = 27.sp,
+                    fontWeight = FontWeight.Bold,
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(top = 2.dp)
+                )
+                if (shown.genre != null || runtimeText != null || shown.rating != null) {
+                    FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.padding(top = 10.dp)
                     ) {
-                        current.year?.let { year ->
-                            GlassChip(glassArt, 50.dp) {
-                                Text(year, color = Color.White.copy(alpha = 0.88f), fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                        shown.genre?.let { genre ->
+                            HeroInfoPill {
+                                Text(
+                                    genre,
+                                    color = Color.White.copy(alpha = 0.88f),
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
                         }
-                        current.genre?.let { genre ->
-                            GlassChip(glassArt, 50.dp) {
-                                Text(genre, color = Color.White.copy(alpha = 0.88f), fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                        runtimeText?.let { runtime ->
+                            HeroInfoPill {
+                                Text(
+                                    runtime,
+                                    color = Color.White.copy(alpha = 0.88f),
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
                             }
                         }
-                        current.rating?.let { rating ->
-                            GlassChip(glassArt, 50.dp) {
+                        shown.rating?.let { rating ->
+                            HeroInfoPill {
                                 Icon(Icons.Filled.Star, null, tint = Color(0xFFFFC53D), modifier = Modifier.size(13.dp))
                                 Text(
                                     "  $rating",
@@ -415,12 +479,12 @@ private fun HeroBanner(
                 }
             }
         }
-        // V53: the ONLY indicator, like the reference: dots centred directly
-        // under the card — the active page a wide white pill, the rest small
-        // dim circles. No progress bar any more.
-        // V87: the dots read the page through derivedStateOf too — only the
-        // dots recompose when a page lands, never the whole banner.
-        val currentPage by remember { derivedStateOf { pagerState.currentPage % items.size } }
+        // V53 kept: the ONLY indicator, like the reference — dots centred
+        // under the deck, the active page a wide white pill, the rest
+        // small dim circles.
+        // V87 kept: the dots read the page through derivedStateOf too —
+        // only the dots recompose when a page lands.
+        val currentPage by remember(items.size) { derivedStateOf { pagerState.currentPage % items.size } }
         if (items.size > 1) {
             Row(
                 modifier = Modifier
@@ -446,46 +510,32 @@ private fun HeroBanner(
     }
 }
 
-// V54 (GlassChip restored from V52): one curved frosted-glass chip for the
-// hero details. A page cannot blur what renders BEHIND a composable, so
-// the glass is honest about it: the SAME art is re-drawn inside the chip,
-// cropped to its bottom-left and blurred — under a dark tint, with a
-// bright curved rim on top. The blur needs Android 12 (API 31); older
-// devices keep the translucent chip without the blur.
+/** V88: one dark rounded pill of the hero information row under the deck. */
 @Composable
-private fun GlassChip(
-    poster: Any?,
-    corner: Dp,
-    content: @Composable RowScope.() -> Unit
-) {
-    val context = LocalContext.current
-    Box(modifier = Modifier.clip(RoundedCornerShape(corner))) {
-        AsyncImage(
-            model = ImageRequest.Builder(context)
-                .data(poster ?: "")
-                .crossfade(200)
-                .build(),
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            alignment = Alignment.BottomStart,
-            modifier = Modifier
-                .matchParentSize()
-                .blur(14.dp)
-                .alpha(0.6f)
-        )
-        Box(
-            modifier = Modifier
-                .matchParentSize()
-                .background(Color(0x66000000))
-        )
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier
-                .border(0.8.dp, Color(0x73FFFFFF), RoundedCornerShape(corner))
-                .padding(horizontal = 12.dp, vertical = 6.dp),
-            content = content
-        )
+private fun HeroInfoPill(content: @Composable RowScope.() -> Unit) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .clip(RoundedCornerShape(50))
+            .background(Color(0x1FFFFFFF))
+            .border(0.8.dp, Color(0x33FFFFFF), RoundedCornerShape(50))
+            .padding(horizontal = 11.dp, vertical = 5.dp),
+        content = content
+    )
+}
+
+/** V88: minutes -> "1h 58min" / "2h" / "45min"; a series gets "45min / ep". */
+private fun formatHeroRuntime(minutes: Int?, movie: MovieResult): String? {
+    if (minutes == null || minutes <= 0) return null
+    val hours = minutes / 60
+    val rest = minutes % 60
+    val core = when {
+        hours > 0 && rest > 0 -> "${hours}h ${rest}min"
+        hours > 0 -> "${hours}h"
+        else -> "${rest}min"
     }
+    val isSeries = movie.media_type == "tv" || (movie.media_type == null && movie.title == null)
+    return if (isSeries) "$core / ep" else core
 }
 
 @Composable
@@ -693,7 +743,7 @@ private fun LoadingHome() {
         ) {
             Box(
                 modifier = Modifier
-                    .fillMaxWidth(0.78f)
+                    .fillMaxWidth(0.58f)
                     .aspectRatio(2f / 3f)
                     .clip(RoundedCornerShape(24.dp))
                     .background(bone)
