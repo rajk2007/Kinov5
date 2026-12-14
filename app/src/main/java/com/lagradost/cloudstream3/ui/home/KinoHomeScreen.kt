@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -25,6 +26,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -48,6 +50,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -56,12 +59,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
@@ -99,6 +106,9 @@ fun KinoHomeScreen(
     val heroItems by viewModel.heroBannerItems.collectAsState()
     val loading by viewModel.isLoading.collectAsState()
     val networkState by viewModel.networkState.collectAsState()
+    // V87: the status-bar inset height in px — the pinned band over the
+    // list's top is exactly this tall.
+    val statusBarTopPx = WindowInsets.statusBars.getTop(LocalDensity.current).toFloat()
 
     // V50: the poster-colour wash is GONE — the whole home is the plain
     // dark KinoBackground again, and the hero now blends by fading ITS OWN
@@ -125,7 +135,32 @@ fun KinoHomeScreen(
                 // list's tail must clear the FLOATING pill (52dp capsule +
                 // 16dp clearance above the gesture inset) or the last row
                 // would rest behind the capsule.
-                LazyColumn(contentPadding = PaddingValues(bottom = 104.dp)) {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .drawWithContent {
+                            drawContent()
+                            // V87: the pinned STATUS BAND — an opaque strip
+                            // of the Kino background painted over the top of
+                            // the list EVERY frame, with a soft edge line at
+                            // its bottom. Posters scrolling up slide UNDER
+                            // it, so the clock/battery row always sits on its
+                            // own dark band, visually separate from the app
+                            // (Raj: the V86 hairline "just added a thin white
+                            // line" — this band is the separator he asked
+                            // for, and it never scrolls away).
+                            drawRect(
+                                color = KinoBackground,
+                                size = Size(size.width, statusBarTopPx)
+                            )
+                            drawRect(
+                                color = Color(0x2EFFFFFF),
+                                topLeft = Offset(0f, statusBarTopPx),
+                                size = Size(size.width, 1f)
+                            )
+                        },
+                    contentPadding = PaddingValues(bottom = 104.dp)
+                ) {
                     item { HomeHeader(onSearchClick, onNotificationsClick, unreadNotificationCount) }
                     if (heroItems.isNotEmpty()) {
                         item {
@@ -165,25 +200,18 @@ private fun HomeHeader(
     onNotificationsClick: () -> Unit = {},
     unreadCount: Int = 0
 ) {
-    // V86: a hairline BORDER under the status bar (Raj: "set a border at
-    // the top so the app content doesn't get mixed with mobile navigation
-    // like battery, network, time"). The status-bar inset stays clear of
-    // text; the 1dp line marks where the app content begins.
-    Column(modifier = Modifier.fillMaxWidth().statusBarsPadding()) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(1.dp)
-                .background(Color(0x33FFFFFF))
-        )
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .statusBarsPadding()
             // V50: the header is FLUSH under the status bar — 0dp gap, as
             // high as it physically goes. (V50 was asked for another 0.1cm
             // up, but the V49 position was already 3dp under the status
             // bar; the only space left is the status bar itself, where the
             // clock and battery icons live.)
+            // V87: the status separation moved to the pinned band on the
+            // list itself (see the LazyColumn's drawWithContent) — the
+            // header stays the plain V50 row.
             .padding(start = 20.dp, end = 20.dp, top = 0.dp, bottom = 2.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
@@ -195,7 +223,6 @@ private fun HomeHeader(
             // (Raj: "remove the notification button from the home
             // screen") — only the search button remains at the corner.
             IconButton(onClick = onSearchClick) { Icon(Icons.Filled.Search, "Search", tint = Color.White) }
-        }
     }
 }
 
@@ -339,7 +366,10 @@ private fun HeroBanner(
             // dots indicator (the dots row carries its own 12dp top
             // padding under the pager). A tap anywhere on the art opens
             // details.
-            val current = items[pagerState.currentPage % items.size]
+            // V87: derivedStateOf — this page read used to recompose the
+            // WHOLE hero (glass chips, pager, dots) on every flip and
+            // settle frame; now only the chips re-read the page.
+            val current by remember { derivedStateOf { items[pagerState.currentPage % items.size] } }
             // V60: the chips blur the poster — the same art the banner shows.
             val glassArt = current.movie.poster_path ?: current.backdropUrl
             // V82: the overlay sits INSIDE the center card's footprint —
@@ -388,6 +418,9 @@ private fun HeroBanner(
         // V53: the ONLY indicator, like the reference: dots centred directly
         // under the card — the active page a wide white pill, the rest small
         // dim circles. No progress bar any more.
+        // V87: the dots read the page through derivedStateOf too — only the
+        // dots recompose when a page lands, never the whole banner.
+        val currentPage by remember { derivedStateOf { pagerState.currentPage % items.size } }
         if (items.size > 1) {
             Row(
                 modifier = Modifier
@@ -397,7 +430,7 @@ private fun HeroBanner(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 repeat(items.size) { index ->
-                    val active = index == pagerState.currentPage % items.size
+                    val active = index == currentPage
                     Box(
                         modifier = Modifier
                             .size(width = if (active) 20.dp else 6.dp, height = 6.dp)
@@ -555,22 +588,28 @@ private fun MovieCard(movie: MovieResult, onClick: (MovieResult) -> Unit, modifi
             // search screen: the poster's own origin as Referer plus a
             // browser UA. Only provider items get the headers; TMDB
             // image CDN needs none.
-            val posterModel = if (movie.providerUrl != null) {
-                ImageRequest.Builder(LocalContext.current)
-                    .data(movie.poster_path)
-                    .httpHeaders(
-                        NetworkHeaders.Builder().also { headers ->
-                            runCatching {
-                                val host = java.net.URI(movie.poster_path ?: "").host
-                                if (!host.isNullOrBlank()) headers["Referer"] = "https://$host/"
-                            }
-                            headers["User-Agent"] = "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
-                        }.build()
-                    )
-                    .crossfade(150)
-                    .build()
-            } else {
-                ImageRequest.Builder(LocalContext.current).data(movie.poster_path).crossfade(150).build()
+            // V87: the ImageRequest is REMEMBERED per movie — it was rebuilt
+            // on every recomposition of every visible card, adding allocation
+            // churn mid-scroll (part of Raj's "the scroll isn't smooth").
+            val cardContext = LocalContext.current
+            val posterModel = remember(movie.providerUrl, movie.poster_path) {
+                if (movie.providerUrl != null) {
+                    ImageRequest.Builder(cardContext)
+                        .data(movie.poster_path)
+                        .httpHeaders(
+                            NetworkHeaders.Builder().also { headers ->
+                                runCatching {
+                                    val host = java.net.URI(movie.poster_path ?: "").host
+                                    if (!host.isNullOrBlank()) headers["Referer"] = "https://$host/"
+                                }
+                                headers["User-Agent"] = "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+                            }.build()
+                        )
+                        .crossfade(150)
+                        .build()
+                } else {
+                    ImageRequest.Builder(cardContext).data(movie.poster_path).crossfade(150).build()
+                }
             }
             AsyncImage(
                 model = posterModel,

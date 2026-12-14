@@ -426,28 +426,22 @@ fun DownloadOptionsSheet(
             // the probe's variants, then the link's OWN quality word
             // ("480p"/"720p" sibling names), then the static tag.
             val nameTier = parseKdesaQuality(link.name)
-            // V86: the language tab's WHOLE sibling set decides the Auto
-            // tier — the highest quality word across EVERY link of the
-            // selected language in this sheet, not just this row's own
-            // blanket tag (Raj: it STILL said "Auto (up to 1080p)" in
-            // every language because each sibling name carries the same
-            // 1080p tag while the tab's real best is lower). The probe's
-            // real heights cap the set value whenever ANY link of the
-            // sheet probed real variants.
-            val setTop = selectedLinks.mapNotNull { sibling ->
-                parseKdesaQuality(sibling.name)?.trimEnd('p')?.toIntOrNull()
-            }.maxOrNull()
+            // V87: the Auto label trusts ONLY the probe's VERIFIED heights.
+            // The V86 sibling-set still read the NAMES — but every sibling
+            // name carries the provider's same blanket "1080p" tag, so the
+            // set max was still 1080 while the real stream reached
+            // 480p/720p (Raj's sheet kept saying "up to 1080p"). Name tags
+            // and static quality fields never feed the Auto label any
+            // more: the probe's real heights name the tier, and when the
+            // probe has none the row honestly says "best available".
+            // (nameTier/taggedTier stay declared for the trust-order
+            // history — unused locals are only warnings.)
             val probeCap = probedQualities.values.flatten()
                 .filter { it.height > 0 }
                 .maxOfOrNull { it.height }
             val topTier = when {
                 probedTop != null -> Qualities.getStringByInt(heightToQualitiesInt(probedTop))
-                probeCap != null && setTop != null && setTop > probeCap ->
-                    Qualities.getStringByInt(heightToQualitiesInt(probeCap))
-                setTop != null -> "${setTop}p"
                 probeCap != null -> Qualities.getStringByInt(heightToQualitiesInt(probeCap))
-                nameTier != null -> nameTier
-                taggedTier != null -> taggedTier
                 else -> null
             }
             if (shouldOfferPresets) {
@@ -473,7 +467,7 @@ fun DownloadOptionsSheet(
                     // tag does, the row trusts the probe instead.
                     QualityOption(
                         "${link.url}|preset-$height",
-                        if (height == 0) "Auto (up to ${topTier ?: "best available"})"
+                        if (height == 0) "Auto (${topTier?.let { "up to $it" } ?: "best available"})"
                         else "${height}p",
                         0, height, link, link.url, null,
                     )
@@ -485,7 +479,7 @@ fun DownloadOptionsSheet(
                 if (getActualLinkType(link) == "HLS" && probedTop != null) {
                     variantOptions + QualityOption(
                         "${link.url}|preset-0",
-                        "Auto (up to ${topTier ?: "best available"})",
+                        "Auto (${topTier?.let { "up to $it" } ?: "best available"})",
                         0, 0, link, link.url, null,
                     )
                 } else variantOptions

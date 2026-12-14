@@ -69,10 +69,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -109,6 +113,9 @@ fun KinoLibraryScreen(
     onProfileClick: () -> Unit = {},
 ) {
     val continueWatching by viewModel.continueWatching.collectAsState()
+    // V87: the status-bar inset height in px — the pinned band over the
+    // library list's top is exactly this tall.
+    val statusBarTopPx = WindowInsets.statusBars.getTop(LocalDensity.current).toFloat()
     val legacyDownloads by viewModel.downloads.collectAsState()
     val directDownloads by DirectDownloadManager.activeDownloads.collectAsState()
     val context = LocalContext.current
@@ -167,7 +174,24 @@ fun KinoLibraryScreen(
     LazyColumn(
         modifier = Modifier.fillMaxSize().background(
             Brush.verticalGradient(listOf(KinoBackgroundTop, KinoBackgroundBottom))
-        ),
+        ).drawWithContent {
+            drawContent()
+            // V87: the same pinned STATUS BAND as the home — an opaque strip
+            // over the list's top behind the clock/battery row, with a soft
+            // edge line at its bottom (Raj asked for the border in BOTH
+            // sections). Content scrolls under it and never mixes with the
+            // status icons; the V86 hairline it replaces scrolled away and
+            // read as "just a thin white line".
+            drawRect(
+                color = KinoBackgroundTop,
+                size = Size(size.width, statusBarTopPx)
+            )
+            drawRect(
+                color = Color(0x2EFFFFFF),
+                topLeft = Offset(0f, statusBarTopPx),
+                size = Size(size.width, 1f)
+            )
+        },
         contentPadding = PaddingValues(bottom = 24.dp),
     ) {
         item {
@@ -295,23 +319,14 @@ fun KinoLibraryScreen(
 
 @Composable
 private fun LibraryHeader() {
-    // V86: the same top hairline as the home (Raj: "do add the border in
-    // home and library section") — a 1dp line under the status-bar inset
-    // separating the system clock/battery row from the app content.
-    Column(
+    Row(
         modifier = Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.statusBars)
+            .padding(horizontal = 16.dp, vertical = 15.dp),
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(1.dp)
-                .background(Color(0x33FFFFFF))
-        )
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 15.dp),
-        ) {
-            Text("KINO", color = KinoRed, fontSize = 28.sp, fontWeight = FontWeight.Bold, letterSpacing = 3.sp)
-        }
+        // V87: the status separation moved to the pinned band on the list
+        // itself (see the LazyColumn's drawWithContent) — the header is the
+        // plain inset-padded row again.
+        Text("KINO", color = KinoRed, fontSize = 28.sp, fontWeight = FontWeight.Bold, letterSpacing = 3.sp)
     }
 }
 

@@ -692,13 +692,14 @@ class KinoHomeViewModel : ViewModel() {
             movie.providerUrl != null || !movie.backdrop_path.isNullOrBlank()
         }
         return heroPool.take(6).map { movie ->
-            // V50: the hero poster is fetched at FULL-HD+ quality — TMDB
-            // "original" — instead of the w500 every section poster uses.
+            // V87: the hero poster stays at the SAME w500 the section
+            // posters use — the V50 "/original/" swap made the hero load
+            // ~2MB bitmaps whose decode landed mid-scroll and STUTTERED the
+            // whole home (Raj: "when I scroll through the home screen the
+            // scroll isn't smooth"). w500 is ~10x lighter and stays crisp at
+            // the card's 78% width.
             HeroBannerItem(
-                movie = movie.copy(
-                    poster_path = movie.poster_path?.replace("/t/p/w500/", "/t/p/original/"),
-                    backdrop_path = movie.backdrop_path?.replace("/t/p/w1280/", "/t/p/original/")
-                ),
+                movie = movie,
                 backdropUrl = movie.backdrop_path,
                 title = movie.displayTitle(),
                 year = (movie.release_date ?: movie.first_air_date)?.take(4),
