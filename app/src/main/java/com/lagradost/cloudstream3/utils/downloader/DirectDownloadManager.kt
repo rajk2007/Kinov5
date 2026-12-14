@@ -84,6 +84,8 @@ data class DirectDownloadItem(
     val episode: Int? = null,
     val referer: String = "",
     val headers: Map<String, String> = emptyMap(),
+    // V89: the exact HLS variant row the user tapped (null for Auto)
+    val variantUrl: String? = null,
 )
 
 enum class DirectDownloadStatus { PENDING, DOWNLOADING, PAUSED, COMPLETED, FAILED }
@@ -93,6 +95,20 @@ fun isUnsupportedDirectDownload(link: ExtractorLink, url: String = link.url): Bo
 
 /** Removes probe-only URL fragments before a URL is used for an HTTP request. */
 fun cleanDownloadUrl(url: String): String = url.substringBefore("#")
+
+/** V89: a nominal height for a variant the manifest describes only by its
+ *  bitrate. A picked height ("720p") must still choose a variant when
+ *  neither the manifest nor the URL names one — an H.264 ladder steps
+ *  roughly 360p under 0.9 Mbps, 480p under 2 Mbps, 720p under 4.5 Mbps,
+ *  1080p under 8 Mbps and 2160p above. */
+private fun bandwidthNominalHeight(bandwidth: Int?): Int? = when {
+    bandwidth == null || bandwidth <= 0 -> null
+    bandwidth >= 8_000_000 -> 2160
+    bandwidth >= 4_500_000 -> 1080
+    bandwidth >= 2_000_000 -> 720
+    bandwidth >= 900_000 -> 480
+    else -> 360
+}
 
 private fun isNetworkError(error: Throwable): Boolean {
     val t = error::class.qualifiedName.orEmpty().lowercase()
@@ -141,6 +157,12 @@ object DirectDownloadManager {
     private const val MAX_RETRIES = 5
     private const val MAX_RESOLVE_RETRIES = 2
     private const val AUDIO_PHASE_TIMEOUT_MS = 90_000L
+    // V89: the audio phase is retried this many times; its deadline is at
+    // least AUDIO_PHASE_TIMEOUT_MS and grows with the segment count
+    // (AUDIO_SEGMENT_MS per segment), never past AUDIO_PHASE_MAX_MS.
+    private const val MAX_AUDIO_ATTEMPTS = 3
+    private const val AUDIO_SEGMENT_MS = 2_000L
+    private const val AUDIO_PHASE_MAX_MS = 600_000L
     private const val MIN_VALID_VIDEO_BYTES = 1024L * 1024L // 1 MiB minimum for valid video
 
     private val _activeDownloads = MutableStateFlow<Map<String, DirectDownloadItem>>(emptyMap())
@@ -260,6 +282,7 @@ object DirectDownloadManager {
             totalBytes = estimatedSizeBytes,
             referer = downloadLink.referer,
             headers = downloadLink.headers,
+            variantUrl = downloadLink.extractorData?.trim()?.takeIf { it.startsWith("http", ignoreCase = true) },
         )
         _activeDownloads.value = _activeDownloads.value + (downloadId to item)
         persistDownloads(force = true)
@@ -555,6 +578,7 @@ object DirectDownloadManager {
             referer = item.referer,
             quality = 0,
             headers = item.headers,
+            extractorData = item.variantUrl,
             type = if (isHlsUrl(item.url)) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO,
         )
         Log.e(TAG, "Resume link created: referer=${link.referer.isNotBlank()}, headers=${link.headers.keys}, type=${link.type}")
@@ -677,8 +701,31 @@ object DirectDownloadManager {
                     }
                     val contentType = connection.contentType.orEmpty()
                     val responseLength = connection.contentLengthLong
-                    if (responseLength in 1 until MIN_VALID_VIDEO_BYTES) {
+                    // V89: a tiny body is SNIFFED before it is refused (Raj:
+                    // "Download Failed - Server reports only 3.4 KB.
+                    // Refusing to save a non-video response."). An HLS master
+                    // playlist is only a few KB, and one whose URL carries no
+                    // ".m3u8" and whose server answers the HEAD probe with no
+                    // type reaches this direct path. The old size guard threw
+                    // BEFORE the content-type check below could hand the
+                    // playlist to the HLS or DASH downloader. A resumed file's
+                    // last range is small too, so the guard only applies to a
+                    // whole-file response.
+                    if (existingBytes <= 0L && responseLength in 1 until MIN_VALID_VIDEO_BYTES) {
+                        connection.inputStream.use { input ->
+                            FileOutputStream(tempFile, false).use { output -> input.copyTo(output) }
+                        }
                         connection.disconnect()
+                        val manifestType = detectManifestType(tempFile)
+                        tempFile.delete()
+                        if (manifestType != null) {
+                            Log.e(TAG, "Direct response is a ${manifestType.name} manifest (${formatFileSize(responseLength)}); retrying through its segment downloader")
+                            return if (manifestType == ManifestType.HLS) {
+                                downloadHlsVideo(context, downloadId, link, item)
+                            } else {
+                                downloadDashVideo(context, downloadId, link, item)
+                            }
+                        }
                         throw IOException(
                             "Server reports only ${formatFileSize(responseLength)}. " +
                                 "Refusing to save a non-video response."
@@ -885,7 +932,16 @@ throw IOException("Download failed after $MAX_RETRIES attempts.")
                 }
                 val variants = parseHlsVariants(playlist, playlistUrl)
                 require(variants.isNotEmpty()) { "No playable HLS variants were found." }
-                val selected = if (item.selectedHeight > 0) {
+                // V89: the row the user tapped wins when it named one of this
+                // master's own variants (its URL rides in the item's
+                // variantUrl / the link's extractorData) — a variant the
+                // manifest describes only by bandwidth has no height to pick
+                // by. Otherwise the height pick below is used exactly as
+                // before.
+                val tappedVariantUrl = item.variantUrl
+                    ?: link.extractorData?.trim()?.takeIf { it.startsWith("http", ignoreCase = true) }
+                val selected = variants.firstOrNull { it.url == tappedVariantUrl }
+                    ?: if (item.selectedHeight > 0) {
                     variants.filter { (it.height ?: 0) <= item.selectedHeight }.maxByOrNull { it.height ?: 0 }
                         ?: variants.maxByOrNull { it.height ?: it.bandwidth ?: 0 }
                 } else variants.maxByOrNull { it.height ?: it.bandwidth ?: 0 }
@@ -1068,7 +1124,22 @@ throw IOException("Download failed after $MAX_RETRIES attempts.")
             } else {
                 val rendition = selectedAudio!!
                 DownloadLog.phase("audio-start: hasAudioRendition=true")
-                HlsCompletionGuard.bestEffort(DownloadLog.HLS_AUDIO, AUDIO_PHASE_TIMEOUT_MS) {
+                // V89: the audio track is no longer a fixed 90-second "best
+                // effort" that quietly completed a silent file (Raj: "it
+                // downloaded but when I played that it doesn't have audio").
+                // The deadline now grows with the number of audio segments,
+                // and the phase is retried: segments already on disk are
+                // skipped, so a retry only fetches what is missing.
+                val audioDeadlineMs = maxOf(AUDIO_PHASE_TIMEOUT_MS, minOf(audioSegmentCount * AUDIO_SEGMENT_MS, AUDIO_PHASE_MAX_MS))
+                var audioDone = false
+                var audioAttempt = 0
+                while (!audioDone && audioAttempt < MAX_AUDIO_ATTEMPTS && currentCoroutineContext().isActive) {
+                audioAttempt++
+                if (audioAttempt > 1) {
+                    delay(3_000L * audioAttempt)
+                    DownloadLog.phase("audio-retry: attempt=$audioAttempt/$MAX_AUDIO_ATTEMPTS segments=$audioSegmentCount")
+                }
+                audioDone = HlsCompletionGuard.bestEffort(DownloadLog.HLS_AUDIO, audioDeadlineMs) {
                     val audioHeaders = headers + rendition.headers
                         val audioResponse = requestHls(rendition.uri, audioHeaders, downloadId)
                         val audioPlaylist = String(audioResponse.body, Charsets.UTF_8)
@@ -1124,15 +1195,25 @@ throw IOException("Download failed after $MAX_RETRIES attempts.")
                         combinedDownloadedBytes += audioBytes
                         Log.e("HLS_PHASE", "audio_done bytes=$audioBytes")
                 }
-                .also { ok ->
-                    DownloadLog.phase("audio-done: ok=$ok")
-                    if (!ok) {
-                        audioPlaylistFile?.delete()
-                        audioMasterFile?.delete()
-                        audioTempFile?.delete()
-                        audioTempFile?.let { File("${it.absolutePath}.segments").deleteRecursively() }
-                    }
+                Log.e("HLS_AUDIO", "audio attempt=$audioAttempt/$MAX_AUDIO_ATTEMPTS ok=$audioDone deadlineMs=$audioDeadlineMs segments=$audioSegmentCount")
                 }
+                if (!audioDone) {
+                    audioPlaylistFile?.delete()
+                    audioMasterFile?.delete()
+                    audioTempFile?.delete()
+                    audioTempFile?.let { File("${it.absolutePath}.segments").deleteRecursively() }
+                    // V89: a download without its audio track is a FAILED
+                    // download, not a completed silent file. The finished
+                    // video segments stay on disk, so Retry only fetches the
+                    // audio again.
+                    val audioError = "The audio track could not be downloaded ($MAX_AUDIO_ATTEMPTS attempts), so the video would be silent. Tap Retry - the finished video parts are kept and only the audio is fetched again."
+                    Log.e("HLS_AUDIO", "giving up: $audioError")
+                    updateItem(downloadId) { it.copy(status = DirectDownloadStatus.FAILED, error = audioError, speed = "", eta = "") }
+                    persistDownloads(force = true)
+                    showFailedNotification(downloadId, audioError)
+                    return true
+                }
+                audioDone
             }
             resolvedTempFile.delete()
             updateItem(downloadId) {
@@ -1752,7 +1833,7 @@ throw IOException("Download failed after $MAX_RETRIES attempts.")
             HlsVariant(
                 bandwidth,
                 resolution?.groupValues?.get(1)?.toIntOrNull(),
-                resolution?.groupValues?.get(2)?.toIntOrNull() ?: urlHeight,
+                resolution?.groupValues?.get(2)?.toIntOrNull() ?: urlHeight ?: bandwidthNominalHeight(bandwidth),
                 URI(baseUrl).resolve(path).toString(),
             )
         }
@@ -1951,6 +2032,7 @@ throw IOException("Download failed after $MAX_RETRIES attempts.")
                 put("referer", item.referer)
                 put("headers", JSONObject().apply { item.headers.forEach { (key, value) -> put(key, value) } })
                 put("error", item.error ?: JSONObject.NULL)
+                put("variantUrl", item.variantUrl ?: JSONObject.NULL)
             })
         }
         context.getSharedPreferences(DOWNLOAD_PREFS, Context.MODE_PRIVATE)
@@ -1999,6 +2081,7 @@ throw IOException("Download failed after $MAX_RETRIES attempts.")
                         headers = json.optJSONObject("headers")?.let { headersJson ->
                             headersJson.keys().asSequence().associateWith { key -> headersJson.optString(key) }
                         } ?: emptyMap(),
+                        variantUrl = json.optString("variantUrl").takeUnless { it.isBlank() || it == "null" },
                     )
                 }
             }

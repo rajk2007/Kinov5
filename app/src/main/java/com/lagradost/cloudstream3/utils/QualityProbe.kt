@@ -184,6 +184,13 @@ object QualityProbe {
 private const val SNIFF_INIT_CAP_BYTES = 512 * 1024
 private const val SNIFF_SEGMENT_CAP_BYTES = 768 * 1024
 private const val SNIFF_PACKET_PROBES = 30
+// V89: variants the manifest describes only by BANDWIDTH are measured
+// from their own video frames — at most this many, in parallel, inside
+// the time the probe has left minus a safety margin (never less than the
+// minimum, so a slow playlist fetch still leaves the frames a chance).
+private const val UNMEASURED_VARIANT_CAP = 6
+private const val UNMEASURED_MARGIN_MS = 2_000L
+private const val UNMEASURED_MIN_BUDGET_MS = 2_000L
     private val sessionCache = ConcurrentHashMap<String, List<ProbedQuality>>()
     private val probeResultCache = ConcurrentHashMap<String, CachedProbe>()
     private val sizeCache = ConcurrentHashMap<String, Long>()
@@ -336,6 +343,8 @@ private const val SNIFF_PACKET_PROBES = 30
     }
 
     private suspend fun probeHlsQualities(link: ExtractorLink): List<ProbedQuality> {
+        // V89: the clock the variant measurement at the end budgets from
+        val probeStartedAt = System.currentTimeMillis()
         val headers = requestHeaders(link)
         val response = app.get(link.url, headers = headers, allowRedirects = true)
         val contentType = response.headers["Content-Type"].orEmpty()
@@ -389,8 +398,14 @@ private const val SNIFF_PACKET_PROBES = 30
                 // Recover the height from the variant URL (".../480p/...",
                 // "..._720p.m3u8") so the rows are real; still drop the
                 // variant when nothing identifies its height.
+                // V89: a variant the manifest describes only by BANDWIDTH
+                // is KEPT (Raj: "few movies don't show all quality just
+                // 1080p or auto"). It used to be dropped here unless its
+                // URL carried a height, and a master whose variants were
+                // all bandwidth-only collapsed to a single row. Its height
+                // stays 0 for now; resolveUnmeasuredVariants() below reads
+                // the real size from the variant's own video frames.
                 val urlHeight = variantUrlHeight(next)
-                if (resolution == null && urlHeight == null) return@mapIndexedNotNull null
                 val width = resolution?.groupValues?.get(1)?.toIntOrNull() ?: 0
                 val height = resolution?.groupValues?.get(2)?.toIntOrNull() ?: urlHeight ?: 0
                 val variantUrl = resolve(response.url, next)
@@ -426,15 +441,22 @@ private const val SNIFF_PACKET_PROBES = 30
         }
         val parsed = results.distinctBy { it.selectionKey }.sortedByDescending { it.height }
         Log.e(TAG, "found variants=${parsed.size} heights=${parsed.map { it.height }}")
+        // V89: every variant the manifest describes only by BANDWIDTH gets
+        // its real size measured here, from its own first video frames, so
+        // the sheet lists the tiers the stream really has (Raj: "few movies
+        // don't show all quality just 1080p or auto"). A variant that cannot
+        // be measured is dropped again, exactly as before.
+        val resolved = resolveUnmeasuredVariants(link, parsed, probeStartedAt)
+        Log.e(TAG, "V89 resolved variants=${resolved.size} heights=${resolved.map { it.height }}")
         // V88: a playlist that declares NO resolution (one plain media
         // playlist, or a single variant without RESOLUTION) gets its real
         // size measured from the first video bytes. The download sheet
         // used to label such a row "Auto (up to 1080p)" from other rows'
         // numbers — this row now carries the tier it really delivers.
-        val measured = if (parsed.any { it.height > 0 }) {
+        val measured = if (resolved.any { it.height > 0 }) {
             null
         } else {
-            measureRealVideoSize(link, parsed.singleOrNull()?.variantUrl)
+            measureRealVideoSize(link, resolved.singleOrNull()?.variantUrl)
         }
         val measuredRows = measured?.let { (width, height) ->
             val word = qualityLabel(width, height).substringBefore(' ')
@@ -451,7 +473,7 @@ private const val SNIFF_PACKET_PROBES = 30
                 )
             )
         }
-        return (measuredRows ?: parsed).ifEmpty { fallback(link) }.also { qualities ->
+        return (measuredRows ?: resolved).ifEmpty { fallback(link) }.also { qualities ->
             probeResultCache[link.url] = CachedProbe(System.currentTimeMillis(), qualities)
         }
     }
@@ -959,6 +981,44 @@ private const val SNIFF_PACKET_PROBES = 30
             output.toByteArray()
         }
     }.getOrNull()
+
+    /**
+     * V89: measures the real size of every variant the manifest describes
+     * only by bandwidth (height 0) and returns the list with those rows
+     * filled in. Up to [UNMEASURED_VARIANT_CAP] variants are measured in
+     * parallel, the highest bandwidth first, inside the time the probe has
+     * left. A variant that cannot be measured is dropped; when none can be,
+     * only the rows the manifest itself sized are returned, so the caller
+     * keeps the fallback it had before.
+     */
+    private suspend fun resolveUnmeasuredVariants(link: ExtractorLink, parsed: List<ProbedQuality>, probeStartedAt: Long): List<ProbedQuality> {
+        if (parsed.none { it.height <= 0 }) return parsed
+        val pending = parsed.filter { it.height <= 0 }
+            .sortedByDescending { it.bandwidth ?: 0 }
+            .take(UNMEASURED_VARIANT_CAP)
+        val remaining = PROBE_TIMEOUT_MS - (System.currentTimeMillis() - probeStartedAt)
+        val budget = (remaining - UNMEASURED_MARGIN_MS).coerceAtLeast(UNMEASURED_MIN_BUDGET_MS)
+        val sizes = coroutineScope {
+            val jobs = pending.associate { row -> row.variantUrl to async { measureRealVideoSize(link, row.variantUrl) } }
+            withTimeoutOrNull(budget) { jobs.values.awaitAll() }
+            jobs.values.forEach { job -> if (!job.isCompleted) job.cancel() }
+            jobs.mapValues { (_, job) -> runCatching { job.await() }.getOrNull() }
+        }
+        val resolved = parsed.mapNotNull { row ->
+            val size = sizes[row.variantUrl]
+            when {
+                row.height > 0 -> row
+                size == null -> null
+                else -> row.copy(
+                    width = size.first,
+                    height = size.second,
+                    label = qualityLabel(size.first, size.second),
+                    selectionKey = "hls-measured-${size.second}-${row.variantUrl.hashCode()}",
+                )
+            }
+        }
+        return resolved.ifEmpty { parsed.filter { it.height > 0 } }
+    }
 
     private fun fallback(link: ExtractorLink): List<ProbedQuality> = listOf(
         ProbedQuality(0, 0, null, link.url, "Auto (best available)", selectionKey = "fallback-${link.url.hashCode()}"),

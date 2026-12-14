@@ -95,6 +95,46 @@ interface TMDBApi {
         const val BACKDROP_BASE_URL = "https://image.tmdb.org/t/p/w1280"
         const val API_KEY = "cf5a2b948bb3cbe03332dc70594b4ba7"
 
+        /**
+         * V89: the sharpest TMDB poster a card of the given pixel width can
+         * actually show (Raj: "make the poster 4k or the highest quality
+         * it can show for poster"). TMDB serves w500, w780 and original.
+         * The home hero used the w500 file the small section rows share,
+         * which the front card has to enlarge. The smallest size that still
+         * covers the card wins: w780 on a phone, original on a wide screen.
+         * The picture is never scaled up and the bitmap is never bigger
+         * than the card needs — V87's scroll stutter came from decoding a
+         * full "original" file for every card. A poster TMDB does not host
+         * (a provider's own URL) or a file that is already at least as
+         * large as the card needs (a w1280 backdrop, original) is returned
+         * unchanged — a picture is never swapped for a smaller one.
+         */
+        fun posterUrlForWidth(poster: String?, widthPx: Int): String? {
+            val url = poster?.trim().orEmpty()
+            if (url.isEmpty()) return null
+            val root = IMAGE_BASE_URL.substringBeforeLast('/')
+            if (!url.startsWith("$root/")) return url
+            val sizeAndPath = url.removePrefix("$root/").split('/', limit = 2)
+            if (sizeAndPath.size < 2 || sizeAndPath[1].isEmpty()) return url
+            val wanted = when {
+                widthPx <= 500 -> 500
+                widthPx <= 780 -> 780
+                else -> Int.MAX_VALUE
+            }
+            val token = sizeAndPath[0]
+            val current = when {
+                token.startsWith("w") -> token.drop(1).toIntOrNull() ?: Int.MAX_VALUE
+                else -> Int.MAX_VALUE
+            }
+            if (current >= wanted) return url
+            val size = when (wanted) {
+                Int.MAX_VALUE -> "original"
+                500 -> "w500"
+                else -> "w780"
+            }
+            return "$root/$size/${sizeAndPath[1]}"
+        }
+
         fun create(): TMDBApi {
             // V72: two client-level fixes for the "home never loads" hang.
             // (1) OkHttp's default dispatcher allows only 5 requests per

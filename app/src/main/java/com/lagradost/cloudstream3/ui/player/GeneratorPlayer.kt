@@ -224,13 +224,11 @@ class GeneratorPlayer : FullScreenPlayer() {
                 // chain SourceGroups.group() uses; a name with nothing
                 // left falls back to the URL host.
                 val linkName = link?.name ?: uri?.name.orEmpty()
-                val serverToken = com.lagradost.cloudstream3.ui.player.merge.SourceGroups.stripQuality(linkName)
-                    .ifBlank {
-                        (link?.url ?: uri?.uri?.toString().orEmpty())
-                            .substringAfter("://", "")
-                            .substringBefore("/")
-                    }
-                com.lagradost.cloudstream3.ui.player.merge.SourceGroups.serverTier(serverToken)
+                val linkUrl = link?.url ?: uri?.uri?.toString().orEmpty()
+                // V89: the shared chain — the track sheet ranks by it too now
+                com.lagradost.cloudstream3.ui.player.merge.SourceGroups.serverTier(
+                    com.lagradost.cloudstream3.ui.player.merge.SourceGroups.serverToken(linkName, linkUrl)
+                )
             }.thenBy { (link, uri) ->
                 com.lagradost.cloudstream3.ui.result.kinoLinkLanguageTier(link?.name ?: uri?.name)
             }

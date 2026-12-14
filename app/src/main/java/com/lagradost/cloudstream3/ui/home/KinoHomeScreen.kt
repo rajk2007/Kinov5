@@ -383,12 +383,23 @@ private fun HeroBanner(
                         .background(Color(0xFF101014))
                         .clickable { onMovieClick(item.movie) }
                 ) {
-                    // V82/V87 kept: the SAME poster the section rows use
-                    // (w500), cropped to fill the card — light to decode,
-                    // so the deck turns without stutter.
+                    // V89: the sharpest poster THIS card can show (Raj:
+                    // "make the poster 4k or the highest quality it can
+                    // show for poster"). The card's own pixel width picks
+                    // the TMDB file — w780 on a phone, original on a wide
+                    // screen — instead of the w500 file the section rows
+                    // share, which the front card had to enlarge. Coil still
+                    // decodes the file down to the card's size, so the deck
+                    // turns as smoothly as before (V87).
+                    val cardWidthPx = with(LocalDensity.current) { cardWidth.toPx() }.toInt()
                     AsyncImage(
                         model = ImageRequest.Builder(context)
-                            .data(item.movie.poster_path ?: item.backdropUrl ?: item.movie.backdrop_path ?: "")
+                            .data(
+                                com.lagradost.cloudstream3.api.TMDBApi.posterUrlForWidth(
+                                    item.movie.poster_path ?: item.backdropUrl ?: item.movie.backdrop_path,
+                                    cardWidthPx
+                                )
+                            )
                             .crossfade(300)
                             .build(),
                         contentDescription = item.title,

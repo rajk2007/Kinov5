@@ -97,6 +97,21 @@ object SourceGroups {
 
     /** Reset only in tests; the session map keeps labels stable. */
     @Synchronized
+    /**
+     * V89: the ONE chain that names a link's server — the link's name with
+     * its quality words stripped ("1080p PlayDrive 1080p" -> "PlayDrive" ->
+     * Kino V1), falling back to the URL host. The playback ladder already
+     * used this chain (V88); the track sheet still ranked every link by
+     * link.source, which is the provider's API name ("HDHub4u") for all of
+     * them, so every row tied on the server, their order fell to language
+     * and height, and the provider itself was handed the label "Kino V3".
+     * Every ranking now reads the server through this function.
+     */
+    fun serverToken(name: String?, url: String?): String =
+        stripQuality(name.orEmpty()).ifBlank {
+            url.orEmpty().substringAfter("://", "").substringBefore("/")
+        }
+
     fun resetDisplayNames() {
         displayNames.clear()
     }
@@ -121,11 +136,9 @@ object SourceGroups {
                 val lower = server.lowercase()
                 if (deadServers.any { lower.contains(it) }) return@forEach
 
-                val host = link.first?.url
-                    ?.substringAfter("://", "")
-                    ?.substringBefore("/")
-                    .orEmpty()
-                val key = "|${stripped.ifBlank { host }}"
+                // V89: the same chain as serverToken() — and as the
+                // playback ladder
+                val key = "|${serverToken(name, link.first?.url)}"
                 byKey.getOrPut(key) { mutableListOf() }.add(link)
             }
             byKey.map { (key, members) ->

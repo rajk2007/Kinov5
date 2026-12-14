@@ -151,7 +151,12 @@ fun KinoSearchScreen(
                     Text("Trending Searches", color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Bold)
                 }
                 items(trending) { result ->
-                    ProviderResultCard(result = result, onClick = { viewModel.query.value = result.name; viewModel.submitQuery() })
+                    // V89: a trending title OPENS its details page, like a
+                    // search result does (Raj: "when I tap that it instead
+                    // of playing that search the same thing in search box
+                    // then I had to play that from there"). It used to only
+                    // put its name into the search box and run a search.
+                    ProviderResultCard(result = result, onClick = { onResultClick(result) })
                 }
             }
         } else if (results.isEmpty()) {

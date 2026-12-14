@@ -390,14 +390,22 @@ fun LoadResponse.getId(): Int {
  * the first matching result, and only then fetch cast + videos. This is what
  * lights up the cast row (V33) and the trailer play button (V39).
  */
-/** V84: a raw TMDB certification becomes the age number KINO shows. */
+/** V84: a raw TMDB certification becomes the age KINO shows.
+ *  V89: the Indian certificate itself is the badge (Raj's table: U = all
+ *  ages, U/A 7+, U/A 13+, U/A 16+, A = adults only — "just the U U/A A
+ *  then age +"). A plain "UA" or "U/A", the certificate from before the
+ *  age markers existed, reads "U/A 13+". A rating from another country
+ *  still becomes the matching age. */
 fun tmdbCertToAge(cert: String): String? {
-    val c = cert.trim().uppercase()
+    val c = cert.trim().uppercase().replace(" ", "").replace("/", "")
     return when {
         // Indian ratings
-        c == "U" -> "12+"
-        c == "UA" || c == "U/A" -> "16+"
-        c == "A" -> "18+"
+        c == "U" -> "U"
+        c == "UA" -> "U/A 13+"
+        c == "UA7+" -> "U/A 7+"
+        c == "UA13+" -> "U/A 13+"
+        c == "UA16+" -> "U/A 16+"
+        c == "A" -> "A"
         // US ratings
         c == "G" || c == "TV-G" || c == "TV-Y" -> "12+"
         c == "PG" || c == "TV-PG" || c == "TV-Y7" -> "12+"

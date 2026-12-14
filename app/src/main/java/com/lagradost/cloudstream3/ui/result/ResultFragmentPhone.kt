@@ -1761,16 +1761,32 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
                     resultMetaDuration.setText(d.durationText)
                     resultMetaRating.setText(d.ratingText)
                     resultMetaStatus.setText(d.onGoingText)
-                    // V84: the HD age pill — the enrichment mapped TMDB's
-                    // certification to "12+"/"16+"/"18+", shown as "HD 16+".
+                    // V84: the age pill. V89: the badge reads the way the
+                    // certificate itself does — U, U/A 7+, U/A 13+, U/A 16+
+                    // or A (Raj: "just the U U/A A then age +") with no
+                    // "HD" in front; a rating the table does not know keeps
+                    // its own text. The pill is white now, like the rating.
                     val ageText = d.contentRatingText?.asStringNull(root.context)
-                    resultMetaAge.text = ageText?.let { if (it.startsWith("HD", true)) it else "HD $it" }
+                        ?.let { tmdbCertToAge(it) ?: it }
+                        ?.removePrefix("HD ")
+                        ?.trim()
+                    resultMetaAge.text = ageText
                     resultMetaAge.isGone = ageText.isNullOrBlank()
                     // V33: empty meta pills must not leave gaps
                     resultMetaYear.isGone = d.yearText == null
                     resultMetaRating.isGone = d.ratingText == null
                     resultMetaStatus.isGone = d.onGoingText == null
                     resultMetaDuration.isGone = d.durationText == null
+                    // V89: a "|" only between two pills that are both shown
+                    // (Raj: "add a line (mean this "|") in between year,
+                    // rating, runtime and legal age").
+                    val metaPills = listOf(resultMetaYear, resultMetaRating, resultMetaStatus, resultMetaDuration, resultMetaAge)
+                    val metaDividers = listOf(resultMetaDiv1, resultMetaDiv2, resultMetaDiv3, resultMetaDiv4)
+                    metaDividers.forEachIndexed { index, divider ->
+                        val shownBefore = metaPills.take(index + 1).any { !it.isGone }
+                        val shownAfter = metaPills.drop(index + 1).any { !it.isGone }
+                        divider.isGone = !(shownBefore && shownAfter)
+                    }
                     // V84: the tagline quote card above the description.
                     val taglineText = d.taglineText?.asStringNull(root.context)
                     resultTaglineQuote.text = taglineText?.let { "“$it”" } ?: ""

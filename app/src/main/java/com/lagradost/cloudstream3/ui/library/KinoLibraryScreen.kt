@@ -794,31 +794,19 @@ private fun sendDownload(context: Context, path: String, title: String) {
 private fun saveDownloadToGallery(context: Context, path: String, title: String) {
     val file = localFile(path) ?: return
     if (!file.isFile) return
-    // V63: keep the REAL container. HLS downloads whose playlists have no
-    // #EXT-X-MAP are MPEG-TS streams — the downloader names them .ts for
-    // exactly that reason — but this save forced <title>.mp4 + video/mp4, so
-    // gallery players rejected the copy ("cannot play this video") while
-    // Kino's own player sniffs the content and plays it fine. A .ts source
-    // now saves as .ts with video/mp2ts, which Android video players
-    // support natively.
-    val isMpegTs = file.extension.equals("ts", true)
-    val safeName = "${cleanLibraryTitle(title).ifBlank { "download" }}${if (isMpegTs) ".ts" else ".mp4"}"
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-        val values = ContentValues().apply {
-            put(MediaStore.Video.Media.DISPLAY_NAME, safeName)
-            put(MediaStore.Video.Media.MIME_TYPE, if (isMpegTs) "video/mp2ts" else "video/mp4")
-            put(MediaStore.Video.Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES)
-            put(MediaStore.Video.Media.IS_PENDING, 1)
-        }
-        val resolver = context.contentResolver
-        val uri = resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values) ?: return
-        runCatching {
-            resolver.openOutputStream(uri)?.use { output -> FileInputStream(file).use { it.copyTo(output) } }
-            values.clear()
-            values.put(MediaStore.Video.Media.IS_PENDING, 0)
-            resolver.update(uri, values, null, null)
-        }.onFailure { resolver.delete(uri, null, null) }
-    }
+    // V63 kept the real container of a single file. V89: an HLS download
+    // is a playlist plus segment folders, not one video file — this used
+    // to copy the playlist TEXT into the gallery, a 12 KB file every
+    // player shows as "0 seconds" (Raj: "when I tried to play that it was
+    // showing 0 seconds and when I open the details it was showing 12kb").
+    // DownloadGalleryExport joins the segments back into a real video (and
+    // muxes in the separate audio track when the download has one) before
+    // it inserts the file into the gallery.
+    com.lagradost.cloudstream3.utils.downloader.DownloadGalleryExport.saveToGallery(
+        context,
+        file.absolutePath,
+        cleanLibraryTitle(title).ifBlank { "download" },
+    )
 }
 
 private data class DownloadGroup(

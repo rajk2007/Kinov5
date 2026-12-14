@@ -592,7 +592,15 @@ fun DownloadOptionsSheet(
                 // master URL so the downloader can resolve its audio/subtitle renditions.
                 val isHls = getActualLinkType(option.link) == "HLS"
                 val realUrl = if (isHls) cleanDownloadUrl(option.link.url) else cleanDownloadUrl(option.variantUrl)
-                val downloadLink = if (realUrl != option.link.url || option.height > 0 && !isHls) ExtractorLink(option.link.source, option.link.name, realUrl, option.link.referer, heightToQualitiesInt(option.height), option.link.headers, option.link.extractorData, option.link.type, option.link.audioTracks) else option.link
+                // V89: a concrete HLS row also names the EXACT variant the
+                // user tapped. A variant the manifest describes only by
+                // bandwidth has no height to pick by — the probe MEASURED
+                // it — so the row's variant URL travels in extractorData
+                // and the downloader takes that variant instead of guessing
+                // by height. Rows that carry no variant of their own (Auto)
+                // leave extractorData untouched.
+                val tappedVariant = if (isHls && option.height > 0 && option.variantUrl != option.link.url) option.variantUrl else option.link.extractorData
+                val downloadLink = if (realUrl != option.link.url || tappedVariant != option.link.extractorData || option.height > 0 && !isHls) ExtractorLink(option.link.source, option.link.name, realUrl, option.link.referer, heightToQualitiesInt(option.height), option.link.headers, tappedVariant, option.link.type, option.link.audioTracks) else option.link
                 onDownload(downloadLink, option.height, measuredSizes[option.id] ?: option.estimatedSizeBytes ?: 0L)
             }
         }, enabled = selectedOption != null && selectedOption.height !in downloadedHeights && !isProbing, modifier = Modifier.fillMaxWidth().padding(16.dp).height(50.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE50914))) {
