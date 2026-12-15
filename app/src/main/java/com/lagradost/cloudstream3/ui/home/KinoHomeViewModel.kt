@@ -26,6 +26,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.coroutines.coroutineContext
 
 /** V45: the home feed is a content-discovery feed — semantic sections, not provider rows. */
 enum class HomeSectionType {
@@ -115,6 +116,8 @@ class KinoHomeViewModel : ViewModel() {
 
     private val _isRefreshing = MutableStateFlow(false)
     val isRefreshing: StateFlow<Boolean> = _isRefreshing.asStateFlow()
+    private val backgroundRefreshLock = Any()
+    private var backgroundRefreshJob: Job? = null
 
     /**
      * V81: the pull-to-refresh handler — re-fetches the full home on the
@@ -360,6 +363,19 @@ class KinoHomeViewModel : ViewModel() {
 
     private suspend fun refreshDataInBackground(triggerReason: String) {
         Log.d("KINO_HOME_LOOP", "elapsedRealtime=${SystemClock.elapsedRealtime()} refreshDataInBackground entry reason=$triggerReason")
+        val currentJob = coroutineContext[Job] ?: return
+        val accepted = synchronized(backgroundRefreshLock) {
+            if (backgroundRefreshJob?.isActive == true) {
+                false
+            } else {
+                backgroundRefreshJob = currentJob
+                true
+            }
+        }
+        if (!accepted) {
+            Log.d("KINO_HOME_LOOP", "elapsedRealtime=${SystemClock.elapsedRealtime()} refreshDataInBackground coalesced reason=$triggerReason active=${backgroundRefreshJob?.isActive}")
+            return
+        }
         try {
             // V72: same 90s backstop — a background job must never linger
             // forever either; on timeout it just stays silent.
@@ -386,6 +402,10 @@ class KinoHomeViewModel : ViewModel() {
             }
         } catch (error: Exception) {
             Log.d("KINO_HOME", "Background home refresh failed: ${error.message}")
+        } finally {
+            synchronized(backgroundRefreshLock) {
+                if (backgroundRefreshJob === currentJob) backgroundRefreshJob = null
+            }
         }
     }
 

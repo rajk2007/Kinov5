@@ -90,7 +90,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.lifecycle.viewmodel.compose.viewModel
 import coil3.compose.AsyncImage
 import coil3.network.NetworkHeaders
 import coil3.network.httpHeaders
@@ -161,7 +160,7 @@ private const val HERO_INFO_FADE_MS = 260
 
 @Composable
 fun KinoHomeScreen(
-    viewModel: KinoHomeViewModel = viewModel(),
+    viewModel: KinoHomeViewModel,
     onMovieClick: (MovieResult) -> Unit = {},
     onGenreClick: (GenrePick) -> Unit = {},
     onSearchClick: () -> Unit = {},

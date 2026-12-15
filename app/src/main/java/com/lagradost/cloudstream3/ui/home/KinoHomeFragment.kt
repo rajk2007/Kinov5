@@ -208,6 +208,7 @@ class KinoHomeFragment : Fragment() {
                         )
                     }
                     KinoHomeScreen(
+                        viewModel = viewModelKino!!,
                         onMovieClick = { movie -> handleMovieTap(movie) },
                         onGenreClick = { genre ->
                             val bundle = Bundle()

@@ -570,11 +570,12 @@ class HomeFragment : BaseFragment<FragmentHomeBinding>(
         savedInstanceState: Bundle?
     ): View? {
         bottomSheetDialog?.ownShow()
+        val kinoHomeViewModel = androidx.lifecycle.ViewModelProvider(this)[KinoHomeViewModel::class.java]
         
         return ComposeView(requireContext()).apply {
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
             setContent {
-                KinoHomeScreen()
+                KinoHomeScreen(viewModel = kinoHomeViewModel)
             }
         }
     }
