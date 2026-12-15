@@ -625,7 +625,15 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
         lastLoggedConfiguration = Configuration(newConfig)
         super.onConfigurationChanged(newConfig)
         updateLocale() // android fucks me by chaining lang when rotating the phone
-        updateTheme(this) // Update if system theme
+        if (oldNight != newNight) {
+            KinoLifecycleLog.log(
+                "MainActivity.uiModeCandidateMitigation",
+                "night mode changed $oldNight->$newNight; reloading theme and overlays"
+            )
+            loadThemes(this)
+        } else {
+            updateTheme(this) // Update if system theme
+        }
 
         val navHostFragment =
             supportFragmentManager.findFragmentById(R.id.nav_host_fragment) as NavHostFragment
