@@ -83,7 +83,7 @@ private const val IS_PREMIUM_KEY = "is_premium"
 private const val GUEST_NUMBER_KEY = "guest_number"
 private const val AVATAR_URI_KEY = "avatar_uri"
 
-private val KinoBlack = Color(0xFF080808)
+private val KinoBlack = Color(0xFF2B0707)
 private val KinoSurface = Color(0xFF141414)
 private val KinoSurfaceRaised = Color(0xFF1A1A1C)
 private val KinoRed = Color(0xFFE50914)

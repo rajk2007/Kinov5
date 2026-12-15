@@ -32,7 +32,7 @@ fun TermsScreen(onBack: () -> Unit) {
         "Contact" to "Questions about these terms can be sent to kino.official.in@gmail.com."
     )
     Scaffold(
-        containerColor = Color(0xFF080808),
+        containerColor = Color(0xFF2B0707),
         topBar = { TopAppBar(title = { Text("Terms and Conditions") }, navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, contentDescription = "Back") } }) }
     ) { padding ->
         LazyColumn(Modifier.fillMaxSize().padding(padding).padding(horizontal = 20.dp, vertical = 12.dp)) {
