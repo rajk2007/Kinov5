@@ -174,12 +174,16 @@ fun KinoHomeScreen(
     onNotificationRead: (Long) -> Unit = {}
 ) {
     val rows by viewModel.homeRows.collectAsState()
+    // V97: keep the lazy item list and its key map tied to one immutable
+    // snapshot; LazyColumn can briefly request a boundary key while it
+    // rebuilds its nearest-range map during a refresh list swap.
+    val rowSnapshot = remember(rows) { rows.toList() }
     val heroItems by viewModel.heroBannerItems.collectAsState()
     val loading by viewModel.isLoading.collectAsState()
     val networkState by viewModel.networkState.collectAsState()
-    LaunchedEffect(loading, rows.size) {
-        if (loading && rows.isEmpty()) {
-            Log.d("KINO_HOME_LOOP", "elapsedRealtime=${SystemClock.elapsedRealtime()} skeleton branch loading=$loading rows.size=${rows.size}")
+    LaunchedEffect(loading, rowSnapshot.size) {
+        if (loading && rowSnapshot.isEmpty()) {
+            Log.d("KINO_HOME_LOOP", "elapsedRealtime=${SystemClock.elapsedRealtime()} skeleton branch loading=$loading rows.size=${rowSnapshot.size}")
         }
     }
     // V87: the status-bar inset height in px — the pinned band over the
@@ -194,7 +198,7 @@ fun KinoHomeScreen(
         Box(
             modifier = Modifier.fillMaxSize()
         ) {
-            if (loading && rows.isEmpty()) {
+            if (loading && rowSnapshot.isEmpty()) {
                 LoadingHome()
             } else {
                 // V81: pull-to-refresh, the normal-app gesture — scroll
@@ -220,9 +224,9 @@ fun KinoHomeScreen(
                 // A key is now the row's type + title + first item, so a
                 // row that moves keeps its identity; a duplicate base key
                 // gets a #n suffix so LazyColumn can never crash on twins.
-                val rowKeys = remember(rows) {
+                val rowKeys = remember(rowSnapshot) {
                     val seen = HashMap<String, Int>()
-                    rows.map { row ->
+                    rowSnapshot.map { row ->
                         val base = "${row.sectionType.name}:${row.title}:" +
                             (row.items.firstOrNull()?.let { "${it.providerApiName}:${it.providerUrl ?: it.id}" } ?: "")
                         val duplicates = seen[base] ?: 0
@@ -265,7 +269,10 @@ fun KinoHomeScreen(
                     if (networkState != KinoHomeViewModel.NetworkState.Online && !loading) {
                         item { NetworkHint(networkState) }
                     }
-                    itemsIndexed(rows, key = { index, _ -> rowKeys[index] }) { _, row ->
+                    itemsIndexed(rowSnapshot, key = { index, row ->
+                        rowKeys.getOrNull(index)
+                            ?: "boundary:$index:${row.sectionType.name}:${row.title}:${row.items.firstOrNull()?.id ?: "empty"}"
+                    }) { _, row ->
                         when (row.sectionType) {
                             HomeSectionType.TOP10_TODAY -> Top10Section(row, onMovieClick)
                             // V77: GENRE_PICKS no longer emitted (see the
@@ -345,14 +352,17 @@ private fun HeroBanner(
     items: List<HeroBannerItem>,
     onMovieClick: (MovieResult) -> Unit
 ) {
-    if (items.isEmpty()) return
+    // V97: the pager count, page reads, and information-row selection all
+    // use this same immutable list snapshot across banner refreshes.
+    val heroSnapshot = remember(items) { items.toList() }
+    if (heroSnapshot.isEmpty()) return
 
     // V83 kept: the pager LOOPS forever — a huge virtual page count maps
     // onto the items by modulo and starts in the middle, so the first
     // poster always has the last behind it on the left and the last has
     // the first on its right; swipes and auto-turns never wrap-jump.
     val loopMultiple = 400
-    val virtualCount = items.size * loopMultiple
+    val virtualCount = heroSnapshot.size * loopMultiple
     val pagerState = rememberPagerState(initialPage = virtualCount / 2, pageCount = { virtualCount })
     val context = LocalContext.current
     val heroAutoTurnDisabled = remember {
@@ -453,7 +463,9 @@ private fun HeroBanner(
     // V88: keyed on the list. fillHeroRuntimes replaces the list once the
     // durations arrive, and a remembered lambda would otherwise keep reading
     // the OLD list — the information row would never show a duration.
-    val current by remember(items) { derivedStateOf { items[pagerState.currentPage % items.size] } }
+    val current by remember(heroSnapshot) {
+        derivedStateOf { heroSnapshot[pagerState.currentPage % heroSnapshot.size] }
+    }
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -502,7 +514,7 @@ private fun HeroBanner(
                 pageSpacing = 0.dp,
                 beyondViewportPageCount = 2
             ) { page ->
-                val item = items[page % items.size]
+                val item = heroSnapshot[page % heroSnapshot.size]
                 Box(
                     modifier = Modifier
                         // V92: z-index STRICTLY BY DEPTH — the center card
@@ -832,7 +844,7 @@ private fun GenrePicksRow(onGenreClick: (GenrePick) -> Unit) {
                         .width(132.dp)
                         .height(64.dp)
                         .clip(RoundedCornerShape(12.dp))
-                        .background(GenrePickGradients[index % GenrePickGradients.size])
+                        .background(GenrePickGradients.getOrNull(index % GenrePickGradients.size) ?: GenrePickGradients.first())
                         .clickable { onGenreClick(genre) }
                         .padding(horizontal = 14.dp),
                     verticalArrangement = Arrangement.Center
