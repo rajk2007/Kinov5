@@ -7,7 +7,6 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -98,8 +97,6 @@ import coil3.network.httpHeaders
 import coil3.request.ImageRequest
 import coil3.request.crossfade
 import com.lagradost.cloudstream3.api.MovieResult
-import com.lagradost.cloudstream3.CloudStreamApp
-import com.lagradost.cloudstream3.utils.PREFERENCES_NAME
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.round
@@ -157,6 +154,8 @@ private const val HERO_INNER_TUCK_FRACTION = 0.62f
 private const val HERO_OUTER_TUCK_FRACTION = 0.78f
 // the deck turns by itself every 4.5s; one turn takes 0.7s
 private const val HERO_FLIP_DWELL_MS = 4_500L
+private const val HERO_INTERACTION_PAUSE_MS = 5_000L
+private const val HERO_AUTO_TURN_POLL_MS = 100L
 private const val HERO_FLIP_ANIM_MS = 700
 private const val HERO_INFO_FADE_MS = 260
 
@@ -365,80 +364,58 @@ private fun HeroBanner(
     val virtualCount = heroSnapshot.size * loopMultiple
     val pagerState = rememberPagerState(initialPage = virtualCount / 2, pageCount = { virtualCount })
     val context = LocalContext.current
-    val heroAutoTurnDisabled = remember {
-        mutableStateOf(CloudStreamApp.getKey<Boolean>(KINO_DEBUG_HERO_AUTOTURN_OFF) ?: false)
-    }
-    val preferences = remember(context) {
-        context.getSharedPreferences(PREFERENCES_NAME, android.content.Context.MODE_PRIVATE)
-    }
-    DisposableEffect(preferences) {
-        val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-            if (key == KINO_DEBUG_HERO_AUTOTURN_OFF) {
-                val disabled = preferences.getBoolean(KINO_DEBUG_HERO_AUTOTURN_OFF, false)
-                if (heroAutoTurnDisabled.value != disabled) {
-                    heroAutoTurnDisabled.value = disabled
-                    Log.d("KINO_HOME_LOOP", "elapsedRealtime=${SystemClock.elapsedRealtime()} debug switch observed disabled=$disabled")
-                }
-            }
-        }
-        preferences.registerOnSharedPreferenceChangeListener(listener)
-        heroAutoTurnDisabled.value = CloudStreamApp.getKey<Boolean>(KINO_DEBUG_HERO_AUTOTURN_OFF) ?: false
-        onDispose { preferences.unregisterOnSharedPreferenceChangeListener(listener) }
-    }
-    // V88: the deck turns by itself every 4.5s (Raj: "advance every ~4–5
-    // seconds"). A finger on the pager pauses the clock — the loop waits
-    // for the scroll to settle — and the whole dwell restarts after the
-    // swipe, so the deck never jumps under the user's thumb.
-    // V90: the first touch STOPS the self-turning for the rest of this
-    // visit (Raj: "when I touch any poster from auto scroll header it
-    // stops auto scrolling"). heroAutoTurnStopped latches on the first
-    // finger down anywhere on the deck (the pointerInput on the box below)
-    // and from then on the loop only waits; the deck turns by itself
-    // again the next time the home is opened.
+    // V97: every hero pointer event extends the pause; a flip is eligible
+    // only after both the interaction quiet period and the normal dwell.
+    val lastHeroInteractionAt = remember { mutableStateOf(0L) }
+    val heroPointerDown = remember { mutableStateOf(false) }
+    val lastHeroFlipAt = remember { mutableStateOf(SystemClock.elapsedRealtime()) }
+    // V88: the deck turns by itself every 4.5s. V97 pauses on down/drag/swipe
+    // and resumes about five seconds after the last pointer event.
     // V92 (Raj: "when I open the app [and] don't touch any poster for 2 to
     // 3 seconds then it relaunches KINO from start or splash screen"): the
     // relaunch window matched this loop's 4.5s clock, and a poster tap
-    // (which latches the loop OFF) prevented it — so the animated turn
-    // itself is now wrapped in runCatching: whatever the pager throws
+    // interrupted it — so the animated turn itself remains wrapped in
+    // runCatching: whatever the pager throws
     // during a turn is logged and the clock ticks on; nothing from this
     // loop can reach the crash handler.
-    val heroAutoTurnStopped = remember { mutableStateOf(false) }
-    fun stopHeroAutoTurn(reason: String) {
-        if (!heroAutoTurnStopped.value) {
-            heroAutoTurnStopped.value = true
-            Log.d("KINO_HOME_LOOP", "elapsedRealtime=${SystemClock.elapsedRealtime()} heroAutoTurnStopped=true source=$reason")
-        }
-    }
-    LaunchedEffect(items.size, heroAutoTurnDisabled.value) {
-        Log.d("KINO_HOME_LOOP", "elapsedRealtime=${SystemClock.elapsedRealtime()} auto-turn effect start items.size=${items.size} heroAutoTurnStopped=${heroAutoTurnStopped.value} disabled=${heroAutoTurnDisabled.value}")
+    LaunchedEffect(heroSnapshot) {
+        Log.d("KINO_HOME_LOOP", "elapsedRealtime=${SystemClock.elapsedRealtime()} auto-turn effect start items.size=${heroSnapshot.size}")
         try {
-            if (!heroAutoTurnDisabled.value && items.size > 1) {
+            if (heroSnapshot.size > 1) {
                 while (true) {
-                    if (heroAutoTurnStopped.value) {
-                        delay(HERO_FLIP_DWELL_MS)
+                    val now = SystemClock.elapsedRealtime()
+                    val wakeAt = maxOf(
+                        lastHeroInteractionAt.value + HERO_INTERACTION_PAUSE_MS,
+                        lastHeroFlipAt.value + HERO_FLIP_DWELL_MS
+                    )
+                    if (wakeAt > now) delay(wakeAt - now)
+                    if (heroPointerDown.value || pagerState.isScrollInProgress) {
+                        delay(HERO_AUTO_TURN_POLL_MS)
                         continue
                     }
-                    if (pagerState.isScrollInProgress) {
-                        delay(120)
-                        continue
+                    val currentTime = SystemClock.elapsedRealtime()
+                    val nextWakeAt = maxOf(
+                        lastHeroInteractionAt.value + HERO_INTERACTION_PAUSE_MS,
+                        lastHeroFlipAt.value + HERO_FLIP_DWELL_MS
+                    )
+                    if (currentTime < nextWakeAt) continue
+
+                    val currentPage = pagerState.currentPage
+                    Log.d("KINO_HOME_LOOP", "elapsedRealtime=$currentTime auto-turn state=flipping tick currentPage=$currentPage")
+                    runCatching {
+                        pagerState.animateScrollToPage(
+                            currentPage + 1,
+                            animationSpec = tween(HERO_FLIP_ANIM_MS)
+                        )
+                    }.onFailure { turnError ->
+                        Log.e("KinoHero", "auto-turn failed; the clock ticks on", turnError)
                     }
-                    delay(HERO_FLIP_DWELL_MS)
-                    if (!heroAutoTurnStopped.value && !pagerState.isScrollInProgress) {
-                        val currentPage = pagerState.currentPage
-                        Log.d("KINO_HOME_LOOP", "elapsedRealtime=${SystemClock.elapsedRealtime()} auto-turn tick currentPage=$currentPage")
-                        runCatching {
-                            pagerState.animateScrollToPage(
-                                currentPage + 1,
-                                animationSpec = tween(HERO_FLIP_ANIM_MS)
-                            )
-                        }.onFailure { turnError ->
-                            Log.e("KinoHero", "auto-turn failed; the clock ticks on", turnError)
-                        }
-                    }
+                    lastHeroFlipAt.value = SystemClock.elapsedRealtime()
+                    Log.d("KINO_HOME_LOOP", "elapsedRealtime=${lastHeroFlipAt.value} auto-turn state=waiting lastFlip updated")
                 }
             }
         } finally {
-            Log.d("KINO_HOME_LOOP", "elapsedRealtime=${SystemClock.elapsedRealtime()} auto-turn effect cancelled-or-completed items.size=${items.size} heroAutoTurnStopped=${heroAutoTurnStopped.value} disabled=${heroAutoTurnDisabled.value}")
+            Log.d("KINO_HOME_LOOP", "elapsedRealtime=${SystemClock.elapsedRealtime()} auto-turn effect cancelled-or-completed items.size=${heroSnapshot.size}")
         }
     }
     // V88: the front card is most of the screen width (a 2:3 poster —
@@ -471,10 +448,8 @@ private fun HeroBanner(
             .fillMaxWidth()
             .padding(top = 10.dp, bottom = 12.dp)
     ) {
-        // V90: any finger down on the deck — on a poster or on the gap
-        // beside one — latches the auto-turn off (heroAutoTurnStopped). It
-        // watches in the Initial pass and consumes nothing, so the pager
-        // still swipes and a poster still opens on tap exactly as before.
+        // V97: observe down, movement, and up in the Initial pass without
+        // consuming them, preserving pager swipes and poster taps.
         // V92: the scope the tap-to-select below scrolls with, and the
         // ATMOSPHERE of the reference — a soft red radial glow behind the
         // stack, brightest under the center poster, melting into the
@@ -503,7 +478,20 @@ private fun HeroBanner(
                 .pointerInput(Unit) {
                     awaitEachGesture {
                         awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                        stopHeroAutoTurn("touch-down")
+                        heroPointerDown.value = true
+                        lastHeroInteractionAt.value = SystemClock.elapsedRealtime()
+                        Log.d("KINO_HOME_LOOP", "elapsedRealtime=${lastHeroInteractionAt.value} auto-turn state=paused pointer=down")
+                        try {
+                            do {
+                                val event = awaitPointerEvent(pass = PointerEventPass.Initial)
+                                lastHeroInteractionAt.value = SystemClock.elapsedRealtime()
+                                heroPointerDown.value = event.changes.any { it.pressed }
+                            } while (heroPointerDown.value)
+                        } finally {
+                            heroPointerDown.value = false
+                            lastHeroInteractionAt.value = SystemClock.elapsedRealtime()
+                            Log.d("KINO_HOME_LOOP", "elapsedRealtime=${lastHeroInteractionAt.value} auto-turn state=waiting pointer=up-or-cancel")
+                        }
                     }
                 }
         ) {
@@ -611,7 +599,6 @@ private fun HeroBanner(
                             if (pagerState.currentPage == page) {
                                 onMovieClick(item.movie)
                             } else {
-                                stopHeroAutoTurn("side-card-tap-selection")
                                 scope.launch {
                                     runCatching {
                                         pagerState.animateScrollToPage(

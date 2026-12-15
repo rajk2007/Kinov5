@@ -27,8 +27,6 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-const val KINO_DEBUG_HERO_AUTOTURN_OFF = "kino_debug_hero_autoturn_off"
-
 /** V45: the home feed is a content-discovery feed — semantic sections, not provider rows. */
 enum class HomeSectionType {
     TRENDING_NOW, LATEST_RELEASES, TOP10_TODAY, KINO_RECOMMENDS, GENRE_PICKS,

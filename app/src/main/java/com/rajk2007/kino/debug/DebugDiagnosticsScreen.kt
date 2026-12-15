@@ -4,7 +4,6 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.SystemClock
-import android.util.Log
 import com.lagradost.cloudstream3.BuildConfig
 import com.lagradost.cloudstream3.CloudStreamApp
 import androidx.compose.foundation.layout.Arrangement
@@ -22,7 +21,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -39,7 +37,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.layout.fillMaxWidth
-import com.lagradost.cloudstream3.ui.home.KINO_DEBUG_HERO_AUTOTURN_OFF
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
@@ -108,9 +105,6 @@ fun DebugDiagnosticsScreen(
     var dump by remember { mutableStateOf<String?>(null) }
     var processText by remember { mutableStateOf(buildProcessEvidence(context)) }
     var lifecycleText by remember { mutableStateOf(KinoLifecycleLog.snapshot().joinToString("\n").ifBlank { "(no lifecycle events recorded)" }) }
-    var heroAutoTurnDisabled by remember {
-        mutableStateOf(CloudStreamApp.getKey<Boolean>(KINO_DEBUG_HERO_AUTOTURN_OFF) ?: false)
-    }
 
     fun refresh() {
         scope.launch {
@@ -283,24 +277,6 @@ fun DebugDiagnosticsScreen(
             Text("Version ${BuildConfig.VERSION_NAME} (code ${BuildConfig.VERSION_CODE})", style = MaterialTheme.typography.titleSmall)
             Section("Process evidence") { SelectionContainer { Mono(processText) } }
             Section("Lifecycle ring buffer (oldest to newest)") { SelectionContainer { Mono(lifecycleText) } }
-
-            Section("Home-loop experiment") {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text("Disable hero auto-turn (debug)", modifier = Modifier.weight(1f))
-                    Switch(
-                        checked = heroAutoTurnDisabled,
-                        onCheckedChange = { disabled ->
-                            heroAutoTurnDisabled = disabled
-                            CloudStreamApp.setKey(KINO_DEBUG_HERO_AUTOTURN_OFF, disabled)
-                            Log.d("KINO_HOME_LOOP", "elapsedRealtime=${SystemClock.elapsedRealtime()} diagnostics switch disabled=$disabled")
-                        },
-                    )
-                }
-            }
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(onClick = { refresh() }) { Text("Refresh") }
