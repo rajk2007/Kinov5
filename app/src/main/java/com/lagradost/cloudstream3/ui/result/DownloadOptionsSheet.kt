@@ -282,6 +282,19 @@ data class QualityOption(
     val estimatedSizeBytes: Long? = null,
 )
 
+private data class DownloadLanguageSection(
+    val key: String,
+    val label: String,
+    val links: List<ExtractorLink>,
+)
+
+private data class DownloadVersionSection(
+    val server: String,
+    val label: String,
+    val tier: Int,
+    val languages: List<DownloadLanguageSection>,
+)
+
 @Composable
 fun DownloadOptionsSheet(
     links: List<ExtractorLink>,
@@ -330,9 +343,6 @@ fun DownloadOptionsSheet(
     // ordered map keeps that order in the tab row, and the FIRST tab is
     // selected on open, so the Vexon languages are right there — the
     // user never has to tap anything to find them.
-    data class LanguageSection(val key: String, val label: String, val links: List<ExtractorLink>)
-    data class VersionSection(val server: String, val label: String, val tier: Int, val languages: List<LanguageSection>)
-
     // V98: preserve the source/version boundary before grouping audio languages.
     // The old sheet grouped every link by language first, so sibling files from
     // Kino V1/V2/V3 were mixed and the quality list for non-original languages
@@ -373,10 +383,10 @@ fun DownloadOptionsSheet(
                                 }
                             }
                         }.distinctBy { it.url }
-                        LanguageSection(key, label, links)
+                        DownloadLanguageSection(key, label, links)
                     }
                     .sortedWith(compareBy({ !it.label.startsWith("Hindi", ignoreCase = true) }, { it.label.lowercase() }))
-                VersionSection(server, SourceGroups.displayName(server), SourceGroups.serverTier(server), languages)
+                DownloadVersionSection(server, SourceGroups.displayName(server), SourceGroups.serverTier(server), languages)
             }
             .sortedWith(compareBy({ it.tier }, { it.label.lowercase() }))
     }

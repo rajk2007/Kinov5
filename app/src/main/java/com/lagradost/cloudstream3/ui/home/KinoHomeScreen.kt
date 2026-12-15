@@ -127,7 +127,7 @@ private val KinoRed = Color(0xFFE50914)
 // side cards in and out from there — the inner cards slide 62% of a slot
 // toward the front (heavy overlap under the center card), the outer cards
 // 78% (carrying their outer ends toward the screen edge).
-private const val HERO_CENTER_WIDTH_FRACTION = 0.60f
+private const val HERO_CENTER_WIDTH_FRACTION = 0.65f
 private const val HERO_INNER_SCALE = 0.76f
 private const val HERO_OUTER_SCALE = 0.58f
 private const val HERO_INNER_ALPHA = 0.55f
