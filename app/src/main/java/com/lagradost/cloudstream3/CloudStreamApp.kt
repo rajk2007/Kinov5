@@ -69,7 +69,8 @@ class ExceptionHandler(
         // last_error, but MainActivity DELETES that file on every normal
         // startup, so each crash of the loop saw "no previous crash" and
         // restarted — the guard never had a chance. The rapid-restart
-        // counter now lives in DataStore, which nothing deletes:
+        // counter now lives in its own SharedPreferences file and is
+        // synchronously committed before the process can exit:
         //   kino_crash_last_at — when the last crash restart happened;
         //   kino_crash_rapid_starts — how many restarts in a row landed
         //     within CRASH_LOOP_GAP_MS of each other.
@@ -78,13 +79,26 @@ class ExceptionHandler(
         // relaunching — the loop is broken. A start that survives 60
         // seconds clears the counter, so a normal session never builds one
         // up.
-        val lastAt = CloudStreamApp.Companion.getKey<Long>(KINO_CRASH_LAST_AT) ?: 0L
-        val rapid = CloudStreamApp.Companion.getKey<Int>(KINO_CRASH_RAPID_STARTS) ?: 0
+        val guardPreferences = CloudStreamApp.context!!.getSharedPreferences(
+            CRASH_GUARD_PREFERENCES,
+            Context.MODE_PRIVATE
+        )
+        val lastAt = guardPreferences.getLong(KINO_CRASH_LAST_AT, 0L)
+        val rapid = guardPreferences.getInt(KINO_CRASH_RAPID_STARTS, 0)
         val inLoop = lastAt > 0L && now - lastAt < CRASH_LOOP_GAP_MS
-        val loopCount = if (inLoop) rapid + 1 else 1
-        runCatching {
-            CloudStreamApp.Companion.setKey(KINO_CRASH_LAST_AT, now)
-            CloudStreamApp.Companion.setKey(KINO_CRASH_RAPID_STARTS, loopCount)
+        val nextRapid = if (inLoop) rapid + 1 else 1
+        val committed = runCatching {
+            guardPreferences.edit()
+                .putLong(KINO_CRASH_LAST_AT, now)
+                .putInt(KINO_CRASH_RAPID_STARTS, nextRapid)
+                .commit()
+        }.getOrDefault(false)
+        val committedLastAt = guardPreferences.getLong(KINO_CRASH_LAST_AT, 0L)
+        val committedRapid = guardPreferences.getInt(KINO_CRASH_RAPID_STARTS, 0)
+        val loopCount = if (committed) committedRapid else nextRapid
+        val guardWriteFailed = !committed || committedLastAt != now || committedRapid != nextRapid
+        if (guardWriteFailed) {
+            android.util.Log.e("KinoMerge", "KinoCrashHandler: guard commit failed; will stop rather than relaunch")
         }
         val mainThread = thread === android.os.Looper.getMainLooper().thread
         val fatal = error is Error
@@ -92,7 +106,9 @@ class ExceptionHandler(
             android.util.Log.e("ExceptionHandler", "Background thread ${thread.name} died; the app keeps running", error)
             return
         }
-        if (loopCount >= 3) {
+        val stop = guardWriteFailed || loopCount >= 3
+        android.util.Log.e("KinoMerge", "KinoCrashHandler: committed rapid=$loopCount -> ${if (stop) "stop" else "relaunch"}")
+        if (stop) {
             android.util.Log.e(
                 "ExceptionHandler",
                 "Crash loop: restart $loopCount within ${CRASH_LOOP_GAP_MS / 1000}s; not relaunching (Raj's 2-3s splash loop)",
@@ -114,6 +130,10 @@ class ExceptionHandler(
         runCatching {
             CloudStreamApp.Companion.removeKey(KINO_CRASH_LAST_AT)
             CloudStreamApp.Companion.removeKey(KINO_CRASH_RAPID_STARTS)
+            CloudStreamApp.context?.getSharedPreferences(
+                CRASH_GUARD_PREFERENCES,
+                Context.MODE_PRIVATE
+            )?.edit()?.clear()?.commit()
         }
     }
 
@@ -122,6 +142,7 @@ class ExceptionHandler(
         // (a flaky link, a one-off provider crash); the third is a loop
         // and gets no relaunch.
         private const val CRASH_LOOP_GAP_MS = 45_000L
+        private const val CRASH_GUARD_PREFERENCES = "kino_crash_guard"
         private const val KINO_CRASH_LAST_AT = "kino_crash_last_at"
         private const val KINO_CRASH_RAPID_STARTS = "kino_crash_rapid_starts"
     }
