@@ -1,7 +1,11 @@
 package com.rajk2007.kino.debug
 
+import android.content.Context
 import android.content.Intent
 import android.os.Build
+import android.os.SystemClock
+import com.lagradost.cloudstream3.BuildConfig
+import com.lagradost.cloudstream3.CloudStreamApp
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -21,6 +25,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -32,6 +37,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.text.SimpleDateFormat
@@ -95,11 +101,16 @@ fun DebugDiagnosticsScreen(
     var audioContent by remember { mutableStateOf("") }
     var logcatText by remember { mutableStateOf("(tap Refresh)") }
     var dump by remember { mutableStateOf<String?>(null) }
+    var processText by remember { mutableStateOf(buildProcessEvidence(context)) }
+    var lifecycleText by remember { mutableStateOf(KinoLifecycleLog.snapshot().joinToString("\n").ifBlank { "(no lifecycle events recorded)" }) }
 
     fun refresh() {
         scope.launch {
             status = "Reading…"
             withContext(Dispatchers.IO) {
+                processText = buildProcessEvidence(context)
+                lifecycleText = KinoLifecycleLog.snapshot().joinToString("\n").ifBlank { "(no lifecycle events recorded)" }
+
                 // ── Logcat: read our own process logs, filter to relevant tags ──
                 logcatText = runCatching {
                     val proc = Runtime.getRuntime().exec(arrayOf("logcat", "-d", "-v", "time"))
@@ -174,8 +185,23 @@ fun DebugDiagnosticsScreen(
             appendLine("=== KINO DIAGNOSTIC DUMP ===")
             appendLine("Time: ${Date()}")
             appendLine("Package: ${context.packageName}")
+            appendLine("Version name: ${BuildConfig.VERSION_NAME}")
+            appendLine("Version code: ${BuildConfig.VERSION_CODE}")
             appendLine("Android: ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
             appendLine("Device: ${Build.MANUFACTURER} ${Build.MODEL}")
+            appendLine()
+            appendLine("=== PROCESS EVIDENCE ===")
+            appendLine(buildProcessEvidence(context))
+            appendLine()
+            appendLine("=== KINO LIFECYCLE RING (oldest to newest) ===")
+            val currentLifecycle = KinoLifecycleLog.snapshot()
+            if (currentLifecycle.isEmpty()) appendLine("(no lifecycle events recorded)") else currentLifecycle.forEach { appendLine(it) }
+            appendLine()
+            appendLine("=== CRASH ARTIFACTS ===")
+            appendLine(readCrashArtifacts(context))
+            appendLine()
+            appendLine("=== CRASH-GUARD PREFERENCES (read-only) ===")
+            appendLine(readCrashPreferences(context))
             appendLine()
             appendLine("=== STATUS ===")
             appendLine(status)
@@ -220,6 +246,14 @@ fun DebugDiagnosticsScreen(
         context.startActivity(Intent.createChooser(intent, "Share diagnostic dump"))
     }
 
+    LaunchedEffect(Unit) {
+        while (true) {
+            processText = buildProcessEvidence(context)
+            lifecycleText = KinoLifecycleLog.snapshot().joinToString("\n").ifBlank { "(no lifecycle events recorded)" }
+            delay(1_000L)
+        }
+    }
+
     Scaffold(
         topBar = {
             TopAppBar(
@@ -237,6 +271,10 @@ fun DebugDiagnosticsScreen(
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            Text("Version ${BuildConfig.VERSION_NAME} (code ${BuildConfig.VERSION_CODE})", style = MaterialTheme.typography.titleSmall)
+            Section("Process evidence") { SelectionContainer { Mono(processText) } }
+            Section("Lifecycle ring buffer (oldest to newest)") { SelectionContainer { Mono(lifecycleText) } }
+
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(onClick = { refresh() }) { Text("Refresh") }
                 Text(status, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp))
@@ -270,6 +308,55 @@ fun DebugDiagnosticsScreen(
     }
 }
 
+
+private fun buildProcessEvidence(context: Context): String {
+    val wallNow = System.currentTimeMillis()
+    val applicationOnCreate = CloudStreamApp.applicationOnCreateWallMs
+    val formatter = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS z", Locale.US)
+    return buildString {
+        appendLine("Process id: ${android.os.Process.myPid()}")
+        appendLine("SystemClock.elapsedRealtime(): ${SystemClock.elapsedRealtime()} ms")
+        appendLine("SystemClock.uptimeMillis(): ${SystemClock.uptimeMillis()} ms")
+        appendLine("Current wall clock: ${formatter.format(Date(wallNow))} ($wallNow ms)")
+        appendLine("Application.onCreate wall timestamp: " + if (applicationOnCreate > 0L) "${formatter.format(Date(applicationOnCreate))} ($applicationOnCreate ms)" else "(not recorded)")
+        appendLine("uptime/elapsed reset to small values after each splash -> the PROCESS is dying. Values keep growing while the splash repeats -> the ACTIVITY is being recreated.")
+    }
+}
+
+private fun readCrashArtifacts(context: Context): String = buildString {
+    val artifacts = listOf(
+        "filesDir/kino_crash.txt" to File(context.filesDir, "kino_crash.txt"),
+        "externalFilesDir/kino_crash.txt" to context.getExternalFilesDir(null)?.let { File(it, "kino_crash.txt") },
+        "filesDir/last_error" to File(context.filesDir, "last_error"),
+    )
+    artifacts.forEach { (label, file) ->
+        appendLine("--- $label ---")
+        when {
+            file == null -> appendLine("(externalFilesDir unavailable)")
+            !file.isFile -> appendLine("(not present)")
+            else -> appendLine(runCatching { file.readText() }.getOrElse { "(read failed: ${it.javaClass.simpleName}: ${it.message})" })
+        }
+        appendLine()
+    }
+}
+
+private fun readCrashPreferences(context: Context): String = buildString {
+    appendLine("DataStore kino_crash_last_at (Long): ${CloudStreamApp.getKey<Long>("kino_crash_last_at")}")
+    appendLine("DataStore kino_crash_rapid_starts (Int): ${CloudStreamApp.getKey<Int>("kino_crash_rapid_starts")}")
+    val prefsDir = File(context.applicationInfo.dataDir, "shared_prefs")
+    val matches = prefsDir.listFiles()?.filter { it.isFile && it.extension == "xml" }
+        ?.sortedBy { it.name }
+        ?.flatMap { file ->
+            val prefsName = file.nameWithoutExtension
+            val prefs = runCatching { context.getSharedPreferences(prefsName, Context.MODE_PRIVATE).all }.getOrDefault(emptyMap())
+            prefs.filterKeys { it.startsWith("kino_crash") }.map { (key, value) ->
+                "SharedPreferences[$prefsName] $key (${value?.javaClass?.simpleName ?: "null"})=$value"
+            }
+        }.orEmpty()
+    appendLine("SharedPreferences entries with keys starting kino_crash:")
+    if (matches.isEmpty()) appendLine("(none found)") else matches.forEach { appendLine(it) }
+}
+
 @Composable
 private fun Section(title: String, content: @Composable () -> Unit) {
     Column {
@@ -299,6 +386,8 @@ private val FILTER_TAGS = listOf(
     "ExoPlayer", "AudioTrack", "MediaCodec", "okhttp", "OkHttp",
     "Download", "DirectDownload",
     "SIZE", "SIZE_FINAL", "BW_SOURCE", "SUBS", "DL_404", "TRACE_HLS", "QualityProbe",
+    "KinoMerge", "ExceptionHandler", "KinoHero", "AndroidRuntime", "System.err", "KINO_HOME",
+    "QUALITY_UI", "KinoCrashHandler", "FATAL", "KinoLifecycle", "KinoWorker",
 )
 
 /* ═══════════════════════════════════════════════════════════════════════════

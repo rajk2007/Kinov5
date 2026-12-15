@@ -11,6 +11,7 @@ import com.lagradost.cloudstream3.MainActivity
 import com.lagradost.cloudstream3.R
 import com.lagradost.cloudstream3.SearchQuality
 import com.lagradost.cloudstream3.mvvm.logError
+import com.rajk2007.kino.debug.KinoLifecycleLog
 import com.lagradost.cloudstream3.ui.BasePreferenceFragmentCompat
 import com.lagradost.cloudstream3.ui.clear
 import com.lagradost.cloudstream3.ui.home.HomeChildItemAdapter
@@ -112,7 +113,10 @@ class SettingsUI : BasePreferenceFragmentCompat() {
                             putInt(getString(R.string.app_layout_key), prefValues[it])
                         }
                         context?.updateTv()
-                        activity?.recreate()
+                        activity?.let { activity ->
+                            KinoLifecycleLog.log("SettingsUI.layout", "selection=${prefValues[it]}; calling recreate()")
+                            activity.recreate()
+                        }
                     } catch (e: Exception) {
                         logError(e)
                     }
@@ -156,7 +160,10 @@ class SettingsUI : BasePreferenceFragmentCompat() {
                     settingsManager.edit {
                         putString(getString(R.string.app_theme_key), prefValues[it])
                     }
-                    activity?.recreate()
+                    activity?.let { activity ->
+                        KinoLifecycleLog.log("SettingsUI.theme", "selection=${prefValues[it]}; calling recreate()")
+                        activity.recreate()
+                    }
                 } catch (e: Exception) {
                     logError(e)
                 }
@@ -194,7 +201,10 @@ class SettingsUI : BasePreferenceFragmentCompat() {
                     settingsManager.edit {
                         putString(getString(R.string.primary_color_key), prefValues[it])
                     }
-                    activity?.recreate()
+                    activity?.let { activity ->
+                        KinoLifecycleLog.log("SettingsUI.primaryColor", "selection=${prefValues[it]}; calling recreate()")
+                        activity.recreate()
+                    }
                 } catch (e: Exception) {
                     logError(e)
                 }

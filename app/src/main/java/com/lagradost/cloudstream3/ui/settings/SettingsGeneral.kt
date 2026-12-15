@@ -25,6 +25,7 @@ import com.lagradost.cloudstream3.databinding.AddSiteInputBinding
 import com.lagradost.cloudstream3.mvvm.logError
 import com.lagradost.cloudstream3.mvvm.safe
 import com.lagradost.cloudstream3.network.initClient
+import com.rajk2007.kino.debug.KinoLifecycleLog
 import com.lagradost.cloudstream3.ui.BasePreferenceFragmentCompat
 import com.lagradost.cloudstream3.ui.settings.Globals.EMULATOR
 import com.lagradost.cloudstream3.ui.settings.Globals.TV
@@ -196,7 +197,10 @@ class SettingsGeneral : BasePreferenceFragmentCompat() {
                     settingsManager.edit {
                         putString(getString(R.string.locale_key), langTagIETF)
                     }
-                    activity?.recreate()
+                    activity?.let { activity ->
+                        KinoLifecycleLog.log("SettingsGeneral", "locale=$langTagIETF; calling recreate()")
+                        activity.recreate()
+                    }
                 } catch (e: Exception) {
                     logError(e)
                 }

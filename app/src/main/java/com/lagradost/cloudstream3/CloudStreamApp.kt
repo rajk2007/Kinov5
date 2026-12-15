@@ -30,6 +30,7 @@ import com.lagradost.cloudstream3.utils.DataStore.removeKey
 import com.lagradost.cloudstream3.utils.DataStore.removeKeys
 import com.lagradost.cloudstream3.utils.DataStore.setKey
 import com.lagradost.cloudstream3.utils.ImageLoader.buildImageLoader
+import com.rajk2007.kino.debug.KinoLifecycleLog
 import kotlinx.coroutines.runBlocking
 import java.io.File
 import java.io.FileNotFoundException
@@ -130,6 +131,8 @@ class CloudStreamApp : Application(), SingletonImageLoader.Factory {
 
     override fun onCreate() {
         super.onCreate()
+        applicationOnCreateWallMs = System.currentTimeMillis()
+        KinoLifecycleLog.log("Application.onCreate", "wallMs=$applicationOnCreateWallMs")
         context = applicationContext // Strong, long-lived reference
         DirectDownloadManager.initialize(this)
         // If we want to initialize Coil as early as possible, maybe when
@@ -171,6 +174,7 @@ class CloudStreamApp : Application(), SingletonImageLoader.Factory {
     }
 
     companion object {
+        @Volatile var applicationOnCreateWallMs: Long = 0L
         var exceptionHandler: ExceptionHandler? = null
 
         /** Use to get Activity from Context. */
