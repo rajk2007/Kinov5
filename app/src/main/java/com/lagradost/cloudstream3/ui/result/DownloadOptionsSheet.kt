@@ -2,6 +2,7 @@ package com.lagradost.cloudstream3.ui.result
 
 import androidx.compose.foundation.background
 import com.lagradost.cloudstream3.utils.SubtitleHelper
+import com.lagradost.cloudstream3.ui.player.merge.SourceGroups
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -329,57 +330,68 @@ fun DownloadOptionsSheet(
     // ordered map keeps that order in the tab row, and the FIRST tab is
     // selected on open, so the Vexon languages are right there — the
     // user never has to tap anything to find them.
-    val groupedLinks = remember(normalized, originalLanguage, multiAudioLanguages) {
-        data class Row(val key: String, val link: ExtractorLink, val tier: Int)
-        fun tierForName(name: String): Int = when {
-            name.contains("Orion", ignoreCase = true) -> 1
-            kdesaLanguageLabel(name) != null -> 2
-            // V60: a CNC Verse studio row whose manifest has no separate
-            // language tracks is the original-audio row — same tier as
-            // BigBang's, below the expanded language rows.
-            isCncProviderName(name) -> 2
-            else -> 3
-        }
-        val rows = normalized.flatMap { link ->
-            val trackLanguages = multiAudioLanguages[link]
-            if (trackLanguages.isNullOrEmpty()) {
-                listOf(Row(link.languageKey(originalLanguage), link, tierForName(link.name)))
-            } else {
-                trackLanguages.map { lang ->
-                    if (lang.equals("Original", ignoreCase = true)) {
-                        Row(link.languageKey(originalLanguage), link, 2)
+    data class LanguageSection(val key: String, val label: String, val links: List<ExtractorLink>)
+    data class VersionSection(val server: String, val label: String, val tier: Int, val languages: List<LanguageSection>)
+
+    // V98: preserve the source/version boundary before grouping audio languages.
+    // The old sheet grouped every link by language first, so sibling files from
+    // Kino V1/V2/V3 were mixed and the quality list for non-original languages
+    // inherited only one provider's top tier.
+    val versionSections = remember(normalized, originalLanguage, multiAudioLanguages) {
+        normalized
+            .groupBy { link -> SourceGroups.serverToken(link.name, link.url) }
+            .map { (server, versionLinks) ->
+                val languageRows = versionLinks.flatMap { link ->
+                    val tracks = multiAudioLanguages[link].orEmpty()
+                    if (tracks.isEmpty()) {
+                        listOf(link.languageKey(originalLanguage) to link.languageKey(originalLanguage))
                     } else {
-                        Row(lang, link, 0)
+                        tracks.map { track ->
+                            val language = if (track.equals("Original", ignoreCase = true)) {
+                                originalLanguage?.takeIf { it.isNotBlank() } ?: "Original"
+                            } else normalizeLanguageName(track, fallback = originalLanguage ?: "Original")
+                            val label = if (tracks.size > 1) "$language + Multiple" else language
+                            language to label
+                        }
                     }
                 }
+                val languages = languageRows
+                    .groupBy({ it.first.lowercase() }, { it.second })
+                    .map { (key, labels) ->
+                        val label = labels.firstOrNull { it.startsWith("Hindi", ignoreCase = true) }
+                            ?: labels.firstOrNull().orEmpty()
+                        val links = versionLinks.filter { link ->
+                            val tracks = multiAudioLanguages[link].orEmpty()
+                            if (tracks.isEmpty()) {
+                                link.languageKey(originalLanguage).equals(key, ignoreCase = true)
+                            } else {
+                                tracks.any { track ->
+                                    val language = if (track.equals("Original", ignoreCase = true)) {
+                                        originalLanguage?.takeIf { it.isNotBlank() } ?: "Original"
+                                    } else normalizeLanguageName(track, fallback = originalLanguage ?: "Original")
+                                    language.equals(key, ignoreCase = true)
+                                }
+                            }
+                        }.distinctBy { it.url }
+                        LanguageSection(key, label, links)
+                    }
+                    .sortedWith(compareBy({ !it.label.startsWith("Hindi", ignoreCase = true) }, { it.label.lowercase() }))
+                VersionSection(server, SourceGroups.displayName(server), SourceGroups.serverTier(server), languages)
             }
-        }
-        rows.groupBy({ it.key }, { it })
-            .map { (key, group) -> key to group }
-            .sortedWith(
-                compareBy(
-                    { (_, group) -> group.minOf { it.tier } },
-                    { (key, _) -> key.lowercase() }
-                )
-            )
-            .map { (key, group) -> key to group.map { it.link }.distinctBy { it.url }.sortedByDescending { it.effectiveQuality() } }
-            .toMap()
+            .sortedWith(compareBy({ it.tier }, { it.label.lowercase() }))
     }
-    val languages = groupedLinks.keys.toList()
-    var selectedLanguage by remember(languages) { mutableStateOf(languages.firstOrNull() ?: "") }
-    val selectedLinks = groupedLinks[selectedLanguage].orEmpty()
-    // V37: probe ALL links once per sheet open (not per language). Rows for the
-    // selected language render as soon as its own probe resolves, and switching
-    // languages is instant because every language's results are already probed.
-    // QualityProbe.sessionCache makes re-opens instant as well.
+
+    // V37/V98: probe every link once per sheet open. Each version-language
+    // section below filters this same cache to its own files only.
     var probedQualities by remember(links) { mutableStateOf<Map<ExtractorLink, List<ProbedQuality>>>(emptyMap()) }
-    var isProbing by remember(selectedLanguage, probedQualities) {
-        mutableStateOf(selectedLinks.any { it !in probedQualities })
+    val isProbing = remember(normalized, probedQualities) {
+        normalized.any { it !in probedQualities }
     }
 
     LaunchedEffect(links) {
         android.util.Log.e("QUALITY_UI", "title=$title type=${if (isMovie) "Movie" else "Episode"} api=$apiName")
         android.util.Log.e("QUALITY_UI", "links count=${normalized.size}")
+        android.util.Log.e("QUALITY_UI", "versions=${versionSections.map { it.label to it.languages.map { language -> language.label to language.links.size } }}")
         val results = Channel<Pair<ExtractorLink, List<ProbedQuality>>>(Channel.UNLIMITED)
         try {
             val pending = normalized.map { link ->
@@ -389,7 +401,7 @@ fun DownloadOptionsSheet(
                 }
             }
             val probed = linkedMapOf<ExtractorLink, List<ProbedQuality>>()
-            repeat(pending.size) { _ ->
+            repeat(pending.size) {
                 val (link, qualities) = results.receive()
                 probed[link] = qualities
                 probedQualities = probed.toMap()
@@ -399,42 +411,16 @@ fun DownloadOptionsSheet(
         }
     }
 
-    val qualityOptions = remember(probedQualities, selectedLinks) {
-        // Only the SELECTED language's links may appear here, so a download never
-        // silently grabs another language's audio.
-        probedQualities.filterKeys { link -> link in selectedLinks }.flatMap { (link, qualities) ->
+    fun buildQualityOptions(sectionLinks: List<ExtractorLink>): List<QualityOption> {
+        return probedQualities.filterKeys { it in sectionLinks }.flatMap { (link, qualities) ->
             val unknownOnly = qualities.size == 1 && qualities.first().height <= 0
-            // V39: episodes need the presets too — Tonari no Seki-kun (TV) and
-            // movies both stream from single-variant masters, and the isMovie
-            // gate here silently removed 480p/720p/1080p for every series.
             val shouldOfferPresets = unknownOnly && getActualLinkType(link) == "HLS"
-            // V83: use the actual probe height for Auto when it is higher
-            // than the provider's static quality tag. Keep this calculation
-            // outside the unknown-only branch so known variants can also
-            // retain their selectable rows alongside Auto.
             val probedTop = qualities.filter { it.height > 0 }.maxOfOrNull { it.height }
             val taggedTier = run {
                 val q = link.effectiveQuality()
                 if (q > 0) Qualities.getStringByInt(q) else null
             }?.takeIf { it.isNotBlank() }
-            // V85: the PROBE names the real top tier. Raj's download sheet
-            // kept saying "Auto (up to 1080p)" on EVERY language because
-            // the provider blanket-tags whole title rows 1080p while the
-            // probe had found the stream only reaches 480p/720p — V83
-            // trusted the probe only when it named a HIGHER tier than the
-            // tag, so the lying tag always won. Trust order is now:
-            // the probe's variants, then the link's OWN quality word
-            // ("480p"/"720p" sibling names), then the static tag.
             val nameTier = parseKdesaQuality(link.name)
-            // V88: the row names ONE concrete tier and never says
-            // "Auto (up to …)" (Raj: "main thing it's still showing the
-            // auto upto 1080p still"). For a stream that declares no
-            // variants the probe now measures the real size of its own
-            // video (QualityProbe.measureRealVideoSize → measuredLabel);
-            // when that is not possible the link's OWN quality word and
-            // then its static tag name the tier. Nothing is borrowed from
-            // the other links any more — V87's sheet-wide height cap took
-            // "1080" from a different row of the sheet.
             val measuredTier = qualities.firstOrNull { !it.measuredLabel.isNullOrBlank() }?.measuredLabel
             val topTier = when {
                 measuredTier != null -> measuredTier
@@ -443,62 +429,59 @@ fun DownloadOptionsSheet(
                 else -> taggedTier
             }
             if (shouldOfferPresets) {
-                // V63: only the Auto row survives. The 480p/720p/1080p
-                // presets were FAKE — a stream whose variants could not be
-                // identified cannot honor a picked height, so a 480p tap
-                // still downloaded the best variant (the user picked 480p
-                // and got a 720p file), and every preset row showed the
-                // same master-level size. Real, selectable rows come from
-                // the probe when the manifest or the variant URLs identify
-                // heights.
-                listOf(0).map { height ->
-                    // V77: Raj flagged the bare "Auto (best available)" —
-                    // it read like a placeholder. The row now names the
-                    // top tier the stream actually delivers, from the
-                    // link's own quality field (falling back to its
-                    // name), so the row says what Auto means here.
-                    // V83: but the static tag LOW-BALLS streams — Raj's
-                    // screenshot showed "Auto (up to 1080p)" on a stream
-                    // whose probe had found real variants (the tag comes
-                    // from the provider's fixed quality field). When the
-                    // PROBED variants name a higher top height than the
-                    // tag does, the row trusts the probe instead.
+                listOf(QualityOption(
+                    "${link.url}|preset-0",
+                    topTier ?: "Original Quality",
+                    0, 0, link, link.url, null,
+                ))
+            } else {
+                val variants = qualities.map { probed ->
                     QualityOption(
-                        "${link.url}|preset-$height",
-                        // V88: a concrete tier, never "Auto (up to …)"
-                        if (height == 0) (topTier ?: "Original Quality")
-                        else "${height}p",
-                        0, height, link, link.url, null,
+                        "${link.url}|${probed.selectionKey}", probed.label,
+                        probed.width, probed.height, link, probed.variantUrl, probed.estimatedSizeBytes,
                     )
                 }
-            } else {
-                val variantOptions = qualities.map { probed ->
-                    QualityOption("${link.url}|${probed.selectionKey}", probed.label, probed.width, probed.height, link, probed.variantUrl, probed.estimatedSizeBytes)
-                }
-                if (getActualLinkType(link) == "HLS" && probedTop != null && variantOptions.size > 1) {
-                    variantOptions + QualityOption(
+                if (getActualLinkType(link) == "HLS" && probedTop != null && variants.size > 1) {
+                    variants + QualityOption(
                         "${link.url}|preset-0",
                         "Auto (best: ${topTier ?: "available"})",
                         0, 0, link, link.url, null,
                     )
-                } else variantOptions
+                } else variants
+            }
+        }.ifEmpty {
+            sectionLinks.map { link ->
+                val parsedDisplay = displayLinkName(link.name)
+                val fallbackQuality = if (parsedDisplay != link.name) parsedDisplay else when {
+                    link.quality >= 2160 -> "2160p"
+                    link.quality >= 1080 -> "1080p"
+                    link.quality >= 720 -> "720p"
+                    link.quality >= 480 -> "480p"
+                    else -> "Original Quality"
+                }
+                QualityOption("${link.url}|fallback", fallbackQuality, 0, 0, link, link.url, null)
             }
         }
-            .distinctBy { it.id }.sortedByDescending { it.height }.ifEmpty {
-                selectedLinks.map { link ->
-                    val parsedDisplay = displayLinkName(link.name)
-                    val fallbackQuality = if (parsedDisplay != link.name) parsedDisplay else when {
-                        link.quality >= 2160 -> "2160p"
-                        link.quality >= 1080 -> "1080p"
-                        link.quality >= 720 -> "720p"
-                        link.quality >= 480 -> "480p"
-                        else -> "Original Quality"
-                    }
-                    QualityOption("${link.url}|fallback", fallbackQuality, 0, 0, link, link.url, null)
-                }
-            }
+        // One real tier per version-language section. The previous URL-based
+        // distinctBy retained duplicate 1080p rows from sibling masters.
+        .distinctBy { option ->
+            if (option.height > 0) "height:${option.height}" else "id:${option.id}"
+        }
+        .sortedByDescending { it.height }
     }
-    var selectedId by remember(selectedLanguage, qualityOptions, downloadedHeights) {
+
+    val sectionOptions = remember(probedQualities, versionSections) {
+        versionSections.flatMap { version ->
+            version.languages.map { language ->
+                val options = buildQualityOptions(language.links).map { option ->
+                    option.copy(id = "${version.server}|${language.key}|${option.id}")
+                }
+                Triple("${version.server}|${language.key}", "${version.label} · ${language.label}", options)
+            }
+        }
+    }
+    val qualityOptions = sectionOptions.flatMap { it.third }
+    var selectedId by remember(qualityOptions, downloadedHeights) {
         mutableStateOf(qualityOptions.firstOrNull { it.height !in downloadedHeights }?.id.orEmpty())
     }
     val selectedOption = qualityOptions.firstOrNull { it.id == selectedId }
@@ -509,26 +492,12 @@ fun DownloadOptionsSheet(
         coroutineScope {
             qualityOptions.map { option ->
                 launch {
-                    // V62: a hard per-option deadline. The sampler (15s
-                    // budget) used to chain into the exact sizer (15s more)
-                    // SEQUENTIALLY on slow CDNs — one bad row held every
-                    // other row on "measuring size..." for up to 30s. Now a
-                    // row settles within 20s worst case.
                     val size = withTimeoutOrNull(20_000L) {
-                        // V43: every HLS row goes through the variant sampler —
-                        // the Auto/preset rows point at the master playlist, which
-                        // the estimate path handles; a plain HEAD on the .m3u8 file
-                        // only ever reported "size unavailable".
                         val sampled = when {
-                            getActualLinkType(option.link) == "HLS" ->
-                                QualityProbe.sampleVariantSize(option.link, option.variantUrl)
+                            getActualLinkType(option.link) == "HLS" -> QualityProbe.sampleVariantSize(option.link, option.variantUrl)
                             else -> getActualFileSize(option.link)
                         }
-                        // V43: last resort for HLS rows — the exact sizer (V62:
-                        // now a bounded sample, not a full segment sweep).
-                        sampled ?: if (getActualLinkType(option.link) == "HLS" &&
-                            option.variantUrl != option.link.url
-                        ) {
+                        sampled ?: if (getActualLinkType(option.link) == "HLS" && option.variantUrl != option.link.url) {
                             QualityProbe.measureExactSizeForVariant(option.link, option.variantUrl)
                         } else null
                     }
@@ -539,49 +508,48 @@ fun DownloadOptionsSheet(
         sizeSamplingDone = true
     }
     LaunchedEffect(qualityOptions) {
-        android.util.Log.e("QUALITY_UI", "displaying options=${qualityOptions.map { it.label }}")
+        android.util.Log.e("QUALITY_UI", "displaying options=${sectionOptions.map { it.second to it.third.map { option -> option.label } }}")
     }
-
     Column(Modifier.fillMaxWidth().background(Color(0xFF121212)).clip(RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp))) {
         Row(Modifier.fillMaxWidth().padding(16.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
             Text("Download Options", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
             IconButton(onClick = onDismiss) { Icon(Icons.Default.Close, "Close", tint = Color.White) }
         }
-        Text("Audio", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
-        LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(languages) { language ->
-                val selected = language == selectedLanguage
-                Text(language, color = if (selected) Color.White else Color.LightGray, modifier = Modifier.clip(RoundedCornerShape(8.dp)).border(1.dp, if (selected) Color(0xFFE50914) else Color(0xFF333333), RoundedCornerShape(8.dp)).background(if (selected) Color(0xFF2A2A2A) else Color(0xFF1A1A1A)).clickable { selectedLanguage = language }.padding(12.dp, 8.dp))
-            }
-        }
-        Text("Quality", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(16.dp, 16.dp, 16.dp, 8.dp))
+        Text("Versions · languages", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
         if (isProbing) {
-            Row(Modifier.padding(16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) { CircularProgressIndicator(Modifier.size(20.dp), color = Color(0xFFE50914)); Text("Detecting available qualities…", color = Color.Gray) }
+            Row(Modifier.padding(16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                CircularProgressIndicator(Modifier.size(20.dp), color = Color(0xFFE50914))
+                Text("Detecting available qualities…", color = Color.Gray)
+            }
         } else {
             LazyColumn(
-                modifier = Modifier.fillMaxWidth().heightIn(max = 300.dp).padding(horizontal = 16.dp),
+                modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp).padding(horizontal = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                items(qualityOptions, key = { it.id }) { option ->
-                    val selected = option.id == selectedId
-                    val downloaded = option.height in downloadedHeights
-                    // V42: presets carry width=0 — showing "0×1080" is noise. The
-                // label already carries the tier ("1080p", "Auto (best available)").
-                val qualityDisplay = if (option.width > 0 && option.height > 0) "${option.width}×${option.height} (${option.label})" else option.label
-                    val measured = measuredSizes[option.id]?.takeIf { it > 0L }
-                    val display = when {
-                        measured != null -> "$qualityDisplay · ${formatFileSize(measured)}"
-                        option.estimatedSizeBytes?.takeIf { it > 0L } != null ->
-                            "$qualityDisplay · ≈ ${formatFileSize(option.estimatedSizeBytes!!)}"
-                        sizeSamplingDone -> "$qualityDisplay · size unavailable"
-                        else -> "$qualityDisplay · measuring size…"
+                sectionOptions.forEach { (sectionKey, sectionLabel, options) ->
+                    item(key = "header:$sectionKey") {
+                        Text(sectionLabel, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 8.dp, bottom = 2.dp))
                     }
-                    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).border(1.dp, if (selected) Color(0xFFE50914) else Color(0xFF333333), RoundedCornerShape(8.dp)).background(if (selected) Color(0xFF2A2A2A) else Color(0xFF1A1A1A)).clickable(enabled = !downloaded) { selectedId = option.id }.padding(16.dp, 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text(display, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                            if (downloaded) Text("Downloaded", color = Color(0xFFE50914), fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                    items(options, key = { it.id }) { option ->
+                        val selected = option.id == selectedId
+                        val downloaded = option.height in downloadedHeights
+                        val qualityDisplay = if (option.width > 0 && option.height > 0) "${option.width}×${option.height} (${option.label})" else option.label
+                        val measured = measuredSizes[option.id]?.takeIf { it > 0L }
+                        val display = when {
+                            measured != null -> "$qualityDisplay · ${formatFileSize(measured)}"
+                            option.estimatedSizeBytes?.takeIf { it > 0L } != null -> "$qualityDisplay · ≈ ${formatFileSize(option.estimatedSizeBytes!!)}"
+                            sizeSamplingDone -> "$qualityDisplay · size unavailable"
+                            else -> "$qualityDisplay · measuring size…"
                         }
-                        Box(Modifier.size(20.dp).clip(CircleShape).border(2.dp, if (selected) Color(0xFFE50914) else Color.Gray, CircleShape).padding(3.dp)) { if (selected) Box(Modifier.fillMaxSize().clip(CircleShape).background(Color(0xFFE50914))) }
+                        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).border(1.dp, if (selected) Color(0xFFE50914) else Color(0xFF333333), RoundedCornerShape(8.dp)).background(if (selected) Color(0xFF2A2A2A) else Color(0xFF1A1A1A)).clickable(enabled = !downloaded) { selectedId = option.id }.padding(16.dp, 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text(display, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                                if (downloaded) Text("Downloaded", color = Color(0xFFE50914), fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                            }
+                            Box(Modifier.size(20.dp).clip(CircleShape).border(2.dp, if (selected) Color(0xFFE50914) else Color.Gray, CircleShape).padding(3.dp)) {
+                                if (selected) Box(Modifier.fillMaxSize().clip(CircleShape).background(Color(0xFFE50914)))
+                            }
+                        }
                     }
                 }
             }
