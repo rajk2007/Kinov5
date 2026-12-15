@@ -2,6 +2,7 @@ package com.lagradost.cloudstream3.ui.home
 
 import android.content.Context
 import android.net.ConnectivityManager
+import android.os.SystemClock
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -25,6 +26,8 @@ import kotlinx.coroutines.withTimeoutOrNull
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+
+const val KINO_DEBUG_HERO_AUTOTURN_OFF = "kino_debug_hero_autoturn_off"
 
 /** V45: the home feed is a content-discovery feed — semantic sections, not provider rows. */
 enum class HomeSectionType {
@@ -124,7 +127,7 @@ class KinoHomeViewModel : ViewModel() {
         _isRefreshing.value = true
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                refreshDataInBackground()
+                refreshDataInBackground("pull to refresh")
                 _networkState.value = if (isNetworkAvailable()) NetworkState.Online else NetworkState.Offline
             } finally {
                 _isRefreshing.value = false
@@ -136,12 +139,12 @@ class KinoHomeViewModel : ViewModel() {
     fun onConnectivityRegained() {
         if (isNetworkAvailable() && _networkState.value != NetworkState.Online) {
             _networkState.value = NetworkState.Online
-            viewModelScope.launch { refreshDataInBackground() }
+            viewModelScope.launch { refreshDataInBackground("connectivity regained") }
         }
     }
 
     init {
-        loadJob = loadData()
+        loadJob = loadData("init")
     }
 
     fun retry() {
@@ -149,10 +152,11 @@ class KinoHomeViewModel : ViewModel() {
             Log.d("KINO_HOME", "Ignoring retry while home is already loading")
             return
         }
-        loadJob = loadData()
+        loadJob = loadData("retry")
     }
 
-    private fun loadData() = viewModelScope.launch(Dispatchers.IO) {
+    private fun loadData(triggerReason: String) = viewModelScope.launch(Dispatchers.IO) {
+        Log.d("KINO_HOME_LOOP", "elapsedRealtime=${SystemClock.elapsedRealtime()} loadData entry reason=$triggerReason")
         // V80: the snapshot restore runs FIRST, before the loading flag is
         // announced — the old order posted _isLoading=true, Compose painted
         // the "Curating your home" spinner frame, and THEN the disk
@@ -161,6 +165,7 @@ class KinoHomeViewModel : ViewModel() {
         // IS the restored home; the spinner only ever appears when there
         // is genuinely nothing on disk or in memory.
         val restoredSnapshot = loadHomeSnapshot()
+        Log.d("KINO_HOME_LOOP", "elapsedRealtime=${SystemClock.elapsedRealtime()} loadData set _isLoading=true reason=$triggerReason")
         _isLoading.value = true
         _error.value = null
         _networkState.value = NetworkState.Loading
@@ -191,10 +196,11 @@ class KinoHomeViewModel : ViewModel() {
             // still fell through into the BLOCKING full fetch on every open
             // past the 30-minute cache window, which felt like relaunching.
             _homeRows.value = diskSnapshot.rows
+            Log.d("KINO_HOME_LOOP", "elapsedRealtime=${SystemClock.elapsedRealtime()} heroItems source=disk snapshot size=${diskSnapshot.hero.size} firstId=${diskSnapshot.hero.firstOrNull()?.movie?.id}")
             _heroBannerItems.value = diskSnapshot.hero
             _networkState.value = if (isNetworkAvailable()) NetworkState.Online else NetworkState.Offline
             _isLoading.value = false
-            launch { refreshDataInBackground() }
+            launch { refreshDataInBackground("disk snapshot cache") }
             viewModelScope.launch(Dispatchers.IO) { runCatching { KinoTapResolver.prefetchAll(diskSnapshot.hero.map { it.movie }) } }
             return@launch
         }
@@ -205,10 +211,11 @@ class KinoHomeViewModel : ViewModel() {
         if (cachedRowsSnapshot != null) {
             Log.d("KINO_HOME", "Using cached home data (${cachedRowsSnapshot.size} rows)")
             _homeRows.value = cachedRowsSnapshot
+            Log.d("KINO_HOME_LOOP", "elapsedRealtime=${SystemClock.elapsedRealtime()} heroItems source=memory cache size=${cachedHeroSnapshot.orEmpty().size} firstId=${cachedHeroSnapshot.orEmpty().firstOrNull()?.movie?.id}")
             _heroBannerItems.value = cachedHeroSnapshot.orEmpty()
             _networkState.value = NetworkState.Online
             _isLoading.value = false
-            launch { refreshDataInBackground() }
+            launch { refreshDataInBackground("memory cache") }
             // V46: warm the tap resolver so hero posters open instantly
             viewModelScope.launch(Dispatchers.IO) { runCatching { KinoTapResolver.prefetchAll(cachedHeroSnapshot.orEmpty().map { it.movie }) } }
             return@launch
@@ -336,6 +343,7 @@ class KinoHomeViewModel : ViewModel() {
             // less than it should have).
             val keptHeroTail = if (_heroBannerItems.value.isNotEmpty()) _heroBannerItems.value
             else cachedHeroItems.orEmpty()
+            Log.d("KINO_HOME_LOOP", "elapsedRealtime=${SystemClock.elapsedRealtime()} heroItems source=loadData final tail size=${keptHeroTail.size} firstId=${keptHeroTail.firstOrNull()?.movie?.id}")
             _heroBannerItems.value = keptHeroTail
             if (keptHeroTail.isNotEmpty()) {
                 persistHomeSnapshot(_homeRows.value!!, keptHeroTail)
@@ -352,7 +360,8 @@ class KinoHomeViewModel : ViewModel() {
         }
     }
 
-    private suspend fun refreshDataInBackground() {
+    private suspend fun refreshDataInBackground(triggerReason: String) {
+        Log.d("KINO_HOME_LOOP", "elapsedRealtime=${SystemClock.elapsedRealtime()} refreshDataInBackground entry reason=$triggerReason")
         try {
             // V72: same 90s backstop — a background job must never linger
             // forever either; on timeout it just stays silent.
@@ -698,6 +707,7 @@ class KinoHomeViewModel : ViewModel() {
 
     /** V88: posts the hero and asks TMDB for the runtimes it does not carry yet. */
     private fun postHero(items: List<HeroBannerItem>) {
+        Log.d("KINO_HOME_LOOP", "elapsedRealtime=${SystemClock.elapsedRealtime()} heroItems source=postHero size=${items.size} firstId=${items.firstOrNull()?.movie?.id}")
         _heroBannerItems.value = items
         fillHeroRuntimes(items)
     }
@@ -741,6 +751,7 @@ class KinoHomeViewModel : ViewModel() {
                 measured[item.movie.id]?.let { minutes -> item.copy(runtime = minutes) } ?: item
             }
             cachedHeroItems = filled
+            Log.d("KINO_HOME_LOOP", "elapsedRealtime=${SystemClock.elapsedRealtime()} heroItems source=runtime patch size=${filled.size} firstId=${filled.firstOrNull()?.movie?.id}")
             _heroBannerItems.value = filled
             _homeRows.value.takeIf { it.isNotEmpty() }?.let { rows ->
                 persistHomeSnapshot(rows, filled)

@@ -7,10 +7,12 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import android.util.Log
+import android.os.SystemClock
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -96,6 +98,8 @@ import coil3.network.httpHeaders
 import coil3.request.ImageRequest
 import coil3.request.crossfade
 import com.lagradost.cloudstream3.api.MovieResult
+import com.lagradost.cloudstream3.CloudStreamApp
+import com.lagradost.cloudstream3.utils.PREFERENCES_NAME
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.round
@@ -173,6 +177,11 @@ fun KinoHomeScreen(
     val heroItems by viewModel.heroBannerItems.collectAsState()
     val loading by viewModel.isLoading.collectAsState()
     val networkState by viewModel.networkState.collectAsState()
+    LaunchedEffect(loading, rows.size) {
+        if (loading && rows.isEmpty()) {
+            Log.d("KINO_HOME_LOOP", "elapsedRealtime=${SystemClock.elapsedRealtime()} skeleton branch loading=$loading rows.size=${rows.size}")
+        }
+    }
     // V87: the status-bar inset height in px — the pinned band over the
     // list's top is exactly this tall.
     val statusBarTopPx = WindowInsets.statusBars.getTop(LocalDensity.current).toFloat()
@@ -345,6 +354,27 @@ private fun HeroBanner(
     val loopMultiple = 400
     val virtualCount = items.size * loopMultiple
     val pagerState = rememberPagerState(initialPage = virtualCount / 2, pageCount = { virtualCount })
+    val context = LocalContext.current
+    val heroAutoTurnDisabled = remember {
+        mutableStateOf(CloudStreamApp.getKey<Boolean>(KINO_DEBUG_HERO_AUTOTURN_OFF) ?: false)
+    }
+    val preferences = remember(context) {
+        context.getSharedPreferences(PREFERENCES_NAME, android.content.Context.MODE_PRIVATE)
+    }
+    DisposableEffect(preferences) {
+        val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == KINO_DEBUG_HERO_AUTOTURN_OFF) {
+                val disabled = preferences.getBoolean(KINO_DEBUG_HERO_AUTOTURN_OFF, false)
+                if (heroAutoTurnDisabled.value != disabled) {
+                    heroAutoTurnDisabled.value = disabled
+                    Log.d("KINO_HOME_LOOP", "elapsedRealtime=${SystemClock.elapsedRealtime()} debug switch observed disabled=$disabled")
+                }
+            }
+        }
+        preferences.registerOnSharedPreferenceChangeListener(listener)
+        heroAutoTurnDisabled.value = CloudStreamApp.getKey<Boolean>(KINO_DEBUG_HERO_AUTOTURN_OFF) ?: false
+        onDispose { preferences.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
     // V88: the deck turns by itself every 4.5s (Raj: "advance every ~4–5
     // seconds"). A finger on the pager pauses the clock — the loop waits
     // for the scroll to settle — and the whole dwell restarts after the
@@ -363,32 +393,44 @@ private fun HeroBanner(
     // during a turn is logged and the clock ticks on; nothing from this
     // loop can reach the crash handler.
     val heroAutoTurnStopped = remember { mutableStateOf(false) }
-    LaunchedEffect(items.size) {
-        if (items.size > 1) {
-            while (true) {
-                if (heroAutoTurnStopped.value) {
+    fun stopHeroAutoTurn(reason: String) {
+        if (!heroAutoTurnStopped.value) {
+            heroAutoTurnStopped.value = true
+            Log.d("KINO_HOME_LOOP", "elapsedRealtime=${SystemClock.elapsedRealtime()} heroAutoTurnStopped=true source=$reason")
+        }
+    }
+    LaunchedEffect(items.size, heroAutoTurnDisabled.value) {
+        Log.d("KINO_HOME_LOOP", "elapsedRealtime=${SystemClock.elapsedRealtime()} auto-turn effect start items.size=${items.size} heroAutoTurnStopped=${heroAutoTurnStopped.value} disabled=${heroAutoTurnDisabled.value}")
+        try {
+            if (!heroAutoTurnDisabled.value && items.size > 1) {
+                while (true) {
+                    if (heroAutoTurnStopped.value) {
+                        delay(HERO_FLIP_DWELL_MS)
+                        continue
+                    }
+                    if (pagerState.isScrollInProgress) {
+                        delay(120)
+                        continue
+                    }
                     delay(HERO_FLIP_DWELL_MS)
-                    continue
-                }
-                if (pagerState.isScrollInProgress) {
-                    delay(120)
-                    continue
-                }
-                delay(HERO_FLIP_DWELL_MS)
-                if (!heroAutoTurnStopped.value && !pagerState.isScrollInProgress) {
-                    runCatching {
-                        pagerState.animateScrollToPage(
-                            pagerState.currentPage + 1,
-                            animationSpec = tween(HERO_FLIP_ANIM_MS)
-                        )
-                    }.onFailure { turnError ->
-                        Log.e("KinoHero", "auto-turn failed; the clock ticks on", turnError)
+                    if (!heroAutoTurnStopped.value && !pagerState.isScrollInProgress) {
+                        val currentPage = pagerState.currentPage
+                        Log.d("KINO_HOME_LOOP", "elapsedRealtime=${SystemClock.elapsedRealtime()} auto-turn tick currentPage=$currentPage")
+                        runCatching {
+                            pagerState.animateScrollToPage(
+                                currentPage + 1,
+                                animationSpec = tween(HERO_FLIP_ANIM_MS)
+                            )
+                        }.onFailure { turnError ->
+                            Log.e("KinoHero", "auto-turn failed; the clock ticks on", turnError)
+                        }
                     }
                 }
             }
+        } finally {
+            Log.d("KINO_HOME_LOOP", "elapsedRealtime=${SystemClock.elapsedRealtime()} auto-turn effect cancelled-or-completed items.size=${items.size} heroAutoTurnStopped=${heroAutoTurnStopped.value} disabled=${heroAutoTurnDisabled.value}")
         }
     }
-    val context = LocalContext.current
     // V88: the front card is most of the screen width (a 2:3 poster —
     // V90: 64%). The pager's side padding is exactly the rest, so every
     // page slot is the card's width and the two neighbours are centred
@@ -449,7 +491,7 @@ private fun HeroBanner(
                 .pointerInput(Unit) {
                     awaitEachGesture {
                         awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                        heroAutoTurnStopped.value = true
+                        stopHeroAutoTurn("touch-down")
                     }
                 }
         ) {
@@ -557,7 +599,7 @@ private fun HeroBanner(
                             if (pagerState.currentPage == page) {
                                 onMovieClick(item.movie)
                             } else {
-                                heroAutoTurnStopped.value = true
+                                stopHeroAutoTurn("side-card-tap-selection")
                                 scope.launch {
                                     runCatching {
                                         pagerState.animateScrollToPage(
