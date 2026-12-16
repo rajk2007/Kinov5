@@ -37,7 +37,7 @@ import coil3.request.ImageRequest
 import coil3.request.crossfade
 import com.lagradost.cloudstream3.TvType
 
-private val SearchBackground = Color(0xFF08090B)
+private val SearchBackground = Color(0xFF00001A)
 private val SearchSurface = Color(0xFF17191D)
 private val SearchAccent = Color(0xFFE50914)
 

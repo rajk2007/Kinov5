@@ -97,7 +97,7 @@ import com.lagradost.cloudstream3.utils.downloader.DirectDownloadManager
 import com.lagradost.cloudstream3.utils.downloader.DirectDownloadStatus
 import com.lagradost.cloudstream3.utils.DataStoreHelper
 
-private val KinoBackgroundTop = Color(0xFF0D0D0F)
+private val KinoBackgroundTop = Color(0xFF00001A)
 private val KinoBackgroundBottom = Color(0xFF1A1A2E)
 private val KinoSurface = Color(0xCC171827)
 private val KinoSurfaceSoft = Color(0x991F2032)
