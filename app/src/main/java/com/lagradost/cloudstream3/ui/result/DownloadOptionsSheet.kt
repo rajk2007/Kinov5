@@ -65,25 +65,27 @@ private suspend fun getActualFileSize(link: ExtractorLink): Long? = withContext(
                         "QUALITY_UI",
                         "size rejected url=${runCatching { URL(link.url).host }.getOrDefault("")} bytes=${connection.contentLengthLong}",
                     )
-                    return@try null
+                    null
+                } else {
+                    val contentRangeTotal = connection.getHeaderField("Content-Range")
+                        ?.substringAfterLast('/')?.trim()?.toLongOrNull()?.takeIf { it > 0L }
+                    val contentLength = connection.contentLengthLong.takeIf { it > 0L }
+                    val length = when {
+                        contentRangeTotal != null -> contentRangeTotal
+                        method == "GET" && connection.responseCode in 200..299 -> contentLength
+                        method == "HEAD" -> contentLength
+                        else -> null
+                    }
+                    if (length != null && length < MIN_REAL_FILE_SIZE_BYTES) {
+                        android.util.Log.e(
+                            "QUALITY_UI",
+                            "size rejected url=${runCatching { URL(link.url).host }.getOrDefault("")} bytes=$length",
+                        )
+                        null
+                    } else {
+                        length
+                    }
                 }
-                val contentRangeTotal = connection.getHeaderField("Content-Range")
-                    ?.substringAfterLast('/')?.trim()?.toLongOrNull()?.takeIf { it > 0L }
-                val contentLength = connection.contentLengthLong.takeIf { it > 0L }
-                val length = when {
-                    contentRangeTotal != null -> contentRangeTotal
-                    method == "GET" && connection.responseCode in 200..299 -> contentLength
-                    method == "HEAD" -> contentLength
-                    else -> null
-                }
-                if (length != null && length < MIN_REAL_FILE_SIZE_BYTES) {
-                    android.util.Log.e(
-                        "QUALITY_UI",
-                        "size rejected url=${runCatching { URL(link.url).host }.getOrDefault("")} bytes=$length",
-                    )
-                    return@try null
-                }
-                length
             } finally {
                 connection.disconnect()
             }
