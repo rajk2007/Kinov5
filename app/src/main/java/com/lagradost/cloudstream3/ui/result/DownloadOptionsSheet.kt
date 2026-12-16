@@ -425,10 +425,26 @@ fun DownloadOptionsSheet(
         }
     }
 
-    fun qualityLabel(height: Int): String {
-        val bucket = heightToQualitiesInt(height)
-        val full = Qualities.getStringByInt(bucket)
-        return Regex("\\d{3,4}p|4K", RegexOption.IGNORE_CASE).find(full)?.value ?: "${bucket}p"
+    fun qualityBucket(height: Int, width: Int = 0): Int {
+        val heightBucket = height.takeIf { it > 0 }?.let(::heightToQualitiesInt) ?: 0
+        val widthBucket = when {
+            width >= 3840 -> 2160
+            width >= 1920 -> 1080
+            width >= 1280 -> 720
+            width >= 854 -> 480
+            else -> 0
+        }
+        return maxOf(heightBucket, widthBucket)
+    }
+
+    fun qualityLabel(bucket: Int): String {
+        return when (bucket) {
+            2160 -> "2160p"
+            1080 -> "1080p"
+            720 -> "720p"
+            480 -> "480p"
+            else -> "${bucket}p"
+        }
     }
 
     fun directHostRank(url: String): Int {
@@ -454,8 +470,8 @@ fun DownloadOptionsSheet(
             val parsed = parseKdesaQuality(link.name) ?: parseQualityFromLinkName(link.name)
             val rawHeight = parsed?.let(::getQualityFromName) ?: link.effectiveQuality()
             val height = rawHeight.takeIf { it > 0 && it != Qualities.Unknown.value } ?: 0
-            val label = if (height > 0) qualityLabel(height) else "Original Quality"
-            val bucket = if (height > 0) heightToQualitiesInt(height) else 0
+            val bucket = qualityBucket(height)
+            val label = if (bucket > 0) qualityLabel(bucket) else "Original Quality"
             QualityOption("${link.url}|direct:$bucket", label, 0, height, link, link.url, null)
         }
         val directByTier = directOptions.groupBy { if (it.height > 0) heightToQualitiesInt(it.height) else 0 }
@@ -468,11 +484,16 @@ fun DownloadOptionsSheet(
                     ?: probed.measuredLabel?.let { parseQualityFromLinkName(it)?.let(::getQualityFromName) }
                         ?.takeIf { it > 0 }
                 height?.let {
-                    val bucket = heightToQualitiesInt(it)
+                    val bucket = qualityBucket(it, probed.width)
+                    val label = if (probed.width > 0 && bucket != heightToQualitiesInt(it)) {
+                        "${probed.width}×$it (${qualityLabel(bucket)})"
+                    } else {
+                        qualityLabel(bucket)
+                    }
                     QualityOption(
-                        "${link.url}|${probed.selectionKey}", qualityLabel(it), probed.width, it,
+                        "${link.url}|${probed.selectionKey}", label, 0, bucket,
                         link, probed.variantUrl, probed.estimatedSizeBytes,
-                    ).copy(label = qualityLabel(bucket))
+                    )
                 }
             }
         }
@@ -487,7 +508,7 @@ fun DownloadOptionsSheet(
                 }.maxOrNull()
             hlsByTier += QualityOption(
                 "${hlsLinks.first().url}|hls-auto",
-                "Auto (best: ${top?.let { qualityLabel(it) } ?: "Original Quality"})",
+                "Auto (best: ${top?.let(::qualityLabel) ?: "Original Quality"})",
                 0, 0, hlsLinks.first(), hlsLinks.first().url,
                 hlsLinks.flatMap { probedQualities[it].orEmpty() }.maxOfOrNull { it.estimatedSizeBytes ?: 0L }?.takeIf { it > 0L },
             )
@@ -503,7 +524,7 @@ fun DownloadOptionsSheet(
             version.languages.map { language ->
                 val sectionQualities = language.links.flatMap { probedQualities[it].orEmpty() }
                 val probedHeights = sectionQualities.mapNotNull { quality ->
-                    quality.height.takeIf { it > 0 }
+                    quality.height.takeIf { it > 0 }?.let { qualityBucket(it, quality.width) }
                         ?: quality.measuredLabel?.let { parseQualityFromLinkName(it)?.let(::getQualityFromName) }
                 }.distinct().sortedDescending()
                 val mode = when {
