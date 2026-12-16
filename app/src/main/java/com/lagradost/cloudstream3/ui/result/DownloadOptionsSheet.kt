@@ -14,7 +14,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.activity.compose.BackHandler
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.ChevronLeft
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.*
@@ -438,7 +438,7 @@ fun DownloadOptionsSheet(
     BackHandler(sheetStep == 2) { sheetStep = 1; chosenLanguage = null }
     Column(Modifier.fillMaxWidth().background(Color(0xFF121212)).clip(RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp))) {
         Row(Modifier.fillMaxWidth().padding(16.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
-            Row(verticalAlignment = Alignment.CenterVertically) { if (sheetStep == 2) IconButton(onClick = { sheetStep = 1; chosenLanguage = null }) { Icon(Icons.Default.ChevronLeft, "Back", tint = Color.White) }; Text("Download Options${chosenLanguage?.let { " · $it" }.orEmpty()}", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold) }
+            Row(verticalAlignment = Alignment.CenterVertically) { if (sheetStep == 2) IconButton(onClick = { sheetStep = 1; chosenLanguage = null }) { Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, "Back", tint = Color.White) }; Text("Download Options${chosenLanguage?.let { " · $it" }.orEmpty()}", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold) }
             IconButton(onClick = onDismiss) { Icon(Icons.Default.Close, "Close", tint = Color.White) }
         }
         if (sheetStep == 1) {
