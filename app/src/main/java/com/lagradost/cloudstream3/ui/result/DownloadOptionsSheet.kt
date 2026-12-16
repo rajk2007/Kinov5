@@ -595,37 +595,50 @@ fun DownloadOptionsSheet(
     }
     val selectedOption = qualityOptions.firstOrNull { it.id == selectedId }
     val measuredSizes = remember { mutableStateMapOf<String, Long>() }
-    var sizeSamplingDone by remember(qualityOptions) { mutableStateOf(false) }
-    LaunchedEffect(qualityOptions) {
+    val sampledIds = remember { mutableStateOf<Set<String>>(emptySet()) }
+    var sizeSamplingDone by remember { mutableStateOf(false) }
+    LaunchedEffect(qualityOptions.map { it.id }.toSet()) {
+        val unsampled = qualityOptions.filter { it.id !in measuredSizes && it.id !in sampledIds.value }
+        if (unsampled.isEmpty()) {
+            sizeSamplingDone = true
+            return@LaunchedEffect
+        }
         sizeSamplingDone = false
         coroutineScope {
-            qualityOptions.map { option ->
+            unsampled.map { option ->
                 launch {
-                    val size = withTimeoutOrNull(20_000L) {
-                        val sampled = when {
-                            getActualLinkType(option.link) == "HLS" -> QualityProbe.sampleVariantSize(option.link, option.variantUrl)
-                            else -> getActualFileSize(option.link)
+                    var sampleReturned = false
+                    try {
+                        val size = withTimeoutOrNull(20_000L) {
+                            val sampled = when {
+                                getActualLinkType(option.link) == "HLS" -> QualityProbe.sampleVariantSize(option.link, option.variantUrl)
+                                else -> getActualFileSize(option.link)
+                            }
+                            sampled ?: if (getActualLinkType(option.link) == "HLS" && option.variantUrl != option.link.url) {
+                                QualityProbe.measureExactSizeForVariant(option.link, option.variantUrl)
+                            } else null
                         }
-                        sampled ?: if (getActualLinkType(option.link) == "HLS" && option.variantUrl != option.link.url) {
-                            QualityProbe.measureExactSizeForVariant(option.link, option.variantUrl)
-                        } else null
-                    }
-                    if (size != null && size > MIN_REAL_FILE_SIZE_BYTES) {
-                        measuredSizes[option.id] = size
-                        android.util.Log.e(
-                            "QUALITY_UI",
-                            "size sampled url=${runCatching { URL(option.link.url).host }.getOrDefault("")} bytes=$size",
-                        )
-                    } else if (size != null) {
-                        android.util.Log.e(
-                            "QUALITY_UI",
-                            "size rejected url=${runCatching { URL(option.link.url).host }.getOrDefault("")} bytes=$size",
-                        )
+                        sampleReturned = size != null
+                        if (size != null && size > MIN_REAL_FILE_SIZE_BYTES) {
+                            measuredSizes[option.id] = size
+                            android.util.Log.e(
+                                "QUALITY_UI",
+                                "size sampled url=${runCatching { URL(option.link.url).host }.getOrDefault("")} bytes=$size",
+                            )
+                        } else if (size != null) {
+                            android.util.Log.e(
+                                "QUALITY_UI",
+                                "size rejected url=${runCatching { URL(option.link.url).host }.getOrDefault("")} bytes=$size",
+                            )
+                        }
+                    } finally {
+                        sampledIds.value = sampledIds.value + option.id
+                        android.util.Log.e("QUALITY_UI", "size settled id=${option.id} sampled=$sampleReturned")
                     }
                 }
             }.joinAll()
         }
-        sizeSamplingDone = true
+        sizeSamplingDone = qualityOptions.all { it.id in measuredSizes || it.id in sampledIds.value }
     }
     LaunchedEffect(qualityOptions) {
         android.util.Log.e("QUALITY_UI", "displaying options=${sectionOptions.map { it.second to it.third.map { option -> option.label } }}")
@@ -657,8 +670,7 @@ fun DownloadOptionsSheet(
                         val measured = measuredSizes[option.id]?.takeIf { it > 0L }
                         val display = when {
                             measured != null -> "$qualityDisplay · ${formatFileSize(measured)}"
-                            option.estimatedSizeBytes?.takeIf { it > 0L } != null -> "$qualityDisplay · ≈ ${formatFileSize(option.estimatedSizeBytes!!)}"
-                            sizeSamplingDone -> "$qualityDisplay · size unavailable"
+                            option.id in sampledIds.value -> "$qualityDisplay · size unavailable"
                             else -> "$qualityDisplay · measuring size…"
                         }
                         Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).border(1.dp, if (selected) Color(0xFFE50914) else Color(0xFF333333), RoundedCornerShape(8.dp)).background(if (selected) Color(0xFF2A2A2A) else Color(0xFF1A1A1A)).clickable(enabled = !downloaded) { selectedId = option.id }.padding(16.dp, 12.dp), verticalAlignment = Alignment.CenterVertically) {
