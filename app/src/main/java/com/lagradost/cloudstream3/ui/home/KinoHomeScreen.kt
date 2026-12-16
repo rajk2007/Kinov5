@@ -617,13 +617,11 @@ private fun HeroBanner(
                     // share, which the front card had to enlarge. Coil still
                     // decodes the file down to the card's size, so the deck
                     // turns as smoothly as before (V87).
-                    val cardWidthPx = with(LocalDensity.current) { cardWidth.toPx() }.toInt()
                     AsyncImage(
                         model = ImageRequest.Builder(context)
                             .data(
-                                com.lagradost.cloudstream3.api.TMDBApi.posterUrlForWidth(
-                                    item.movie.poster_path ?: item.backdropUrl ?: item.movie.backdrop_path,
-                                    cardWidthPx
+                                com.lagradost.cloudstream3.api.TMDBApi.posterUrlOriginal(
+                                    item.movie.poster_path ?: item.backdropUrl ?: item.movie.backdrop_path
                                 )
                             )
                             .crossfade(300)
@@ -898,7 +896,10 @@ private fun MovieCard(movie: MovieResult, onClick: (MovieResult) -> Unit, modifi
                         .crossfade(150)
                         .build()
                 } else {
-                    ImageRequest.Builder(cardContext).data(movie.poster_path).crossfade(150).build()
+                    ImageRequest.Builder(cardContext)
+                        .data(com.lagradost.cloudstream3.api.TMDBApi.posterUrlOriginal(movie.poster_path))
+                        .crossfade(150)
+                        .build()
                 }
             }
             AsyncImage(

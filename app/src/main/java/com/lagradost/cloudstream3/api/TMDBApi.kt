@@ -93,7 +93,17 @@ interface TMDBApi {
         const val BASE_URL = "https://api.themoviedb.org/3/"
         const val IMAGE_BASE_URL = "https://image.tmdb.org/t/p/w500"
         const val BACKDROP_BASE_URL = "https://image.tmdb.org/t/p/w1280"
+        const val IMAGE_ORIGINAL_ROOT = "https://image.tmdb.org/t/p/original"
         const val API_KEY = "cf5a2b948bb3cbe03332dc70594b4ba7"
+
+        fun posterUrlOriginal(poster: String?): String? {
+            val url = poster?.trim().orEmpty()
+            if (url.isEmpty()) return null
+            val root = IMAGE_BASE_URL.substringBeforeLast('/')
+            if (!url.startsWith("$root/")) return url
+            val path = url.removePrefix(root).substringAfter('/', "")
+            return if (path.isEmpty()) url else "$IMAGE_ORIGINAL_ROOT/$path"
+        }
 
         /**
          * V89: the sharpest TMDB poster a card of the given pixel width can

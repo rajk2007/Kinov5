@@ -550,8 +550,8 @@ class KinoHomeViewModel : ViewModel() {
 
     /** TMDB returns relative image paths ("/abc.jpg") — the UI needs full urls. */
     private fun MovieResult.withFullImages() = copy(
-        poster_path = poster_path?.let { TMDBApi.IMAGE_BASE_URL + it },
-        backdrop_path = backdrop_path?.let { TMDBApi.BACKDROP_BASE_URL + it }
+        poster_path = poster_path?.let { TMDBApi.IMAGE_ORIGINAL_ROOT + it },
+        backdrop_path = backdrop_path?.let { TMDBApi.IMAGE_ORIGINAL_ROOT + it }
     )
 
     private fun List<MovieResult>.visualsOnly() =
