@@ -45,6 +45,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 private val deadServers = listOf("10gbps", "10 gbps")
+private const val MIN_REAL_FILE_SIZE_BYTES = 1_000_000L
 
 private suspend fun getActualFileSize(link: ExtractorLink): Long? = withContext(Dispatchers.IO) {
     runCatching {
@@ -59,15 +60,30 @@ private suspend fun getActualFileSize(link: ExtractorLink): Long? = withContext(
             }
             return try {
                 connection.connect()
+                if (connection.contentType?.startsWith("text/html", ignoreCase = true) == true) {
+                    android.util.Log.e(
+                        "QUALITY_UI",
+                        "size rejected url=${runCatching { URL(link.url).host }.getOrDefault("")} bytes=${connection.contentLengthLong}",
+                    )
+                    return@try null
+                }
                 val contentRangeTotal = connection.getHeaderField("Content-Range")
                     ?.substringAfterLast('/')?.trim()?.toLongOrNull()?.takeIf { it > 0L }
                 val contentLength = connection.contentLengthLong.takeIf { it > 0L }
-                when {
+                val length = when {
                     contentRangeTotal != null -> contentRangeTotal
                     method == "GET" && connection.responseCode in 200..299 -> contentLength
                     method == "HEAD" -> contentLength
                     else -> null
                 }
+                if (length != null && length < MIN_REAL_FILE_SIZE_BYTES) {
+                    android.util.Log.e(
+                        "QUALITY_UI",
+                        "size rejected url=${runCatching { URL(link.url).host }.getOrDefault("")} bytes=$length",
+                    )
+                    return@try null
+                }
+                length
             } finally {
                 connection.disconnect()
             }
@@ -594,11 +610,16 @@ fun DownloadOptionsSheet(
                             QualityProbe.measureExactSizeForVariant(option.link, option.variantUrl)
                         } else null
                     }
-                    if (size != null && size > 0L) {
+                    if (size != null && size > MIN_REAL_FILE_SIZE_BYTES) {
                         measuredSizes[option.id] = size
                         android.util.Log.e(
                             "QUALITY_UI",
                             "size sampled url=${runCatching { URL(option.link.url).host }.getOrDefault("")} bytes=$size",
+                        )
+                    } else if (size != null) {
+                        android.util.Log.e(
+                            "QUALITY_UI",
+                            "size rejected url=${runCatching { URL(option.link.url).host }.getOrDefault("")} bytes=$size",
                         )
                     }
                 }
