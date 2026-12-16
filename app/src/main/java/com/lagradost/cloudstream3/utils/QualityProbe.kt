@@ -515,7 +515,7 @@ private const val UNMEASURED_MIN_BUDGET_MS = 2_000L
             if (cacheable) {
                 probeResultCache[link.url] = CachedProbe(System.currentTimeMillis(), qualities)
             } else {
-                Log.w(TAG, "probe cached-miss url=${runCatching { URL(link.url).host }.getOrDefault("")}")
+                Log.w(TAG, "probe cached-miss url=${runCatching { URI(link.url).host }.getOrDefault("")}")
             }
         }
     }
