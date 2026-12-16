@@ -160,6 +160,8 @@ fun isKinoAllowedSource(name: String?): Boolean {
     if (n.contains("Vexon", ignoreCase = true)) return true
     if (n.contains("Orion", ignoreCase = true)) return true
     if (n.equals("BigBang", ignoreCase = true)) return true
+    if (n.contains("playdrive", ignoreCase = true)) return true
+    if (n.contains("hdstream4u", ignoreCase = true)) return true
     val lower = n.lowercase()
     val mirrorTokens = listOf("vela", "atlas", "evion", "selfhost", "titan", "lyra")
     if (mirrorTokens.any { lower.contains(it) }) return false
