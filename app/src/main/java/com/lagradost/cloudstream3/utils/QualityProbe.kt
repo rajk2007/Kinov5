@@ -222,8 +222,12 @@ private const val UNMEASURED_MIN_BUDGET_MS = 2_000L
 
     suspend fun probeVideoQualities(link: ExtractorLink): List<ProbedQuality> = withContext(Dispatchers.IO) {
         sessionCache[link.url]?.let {
-            Log.d(TAG, "Using cached qualities for ${link.url.take(120)}")
-            return@withContext it
+            val usable = it.any { quality -> quality.height > 0 || !quality.measuredLabel.isNullOrBlank() }
+            if (usable) {
+                Log.d(TAG, "Using cached qualities for ${link.url.take(120)}")
+                return@withContext it
+            }
+            Log.d(TAG, "probe cached-miss-empty url=${runCatching { URI(link.url).host }.getOrDefault("")}")
         }
         logLink(link)
         val qualities = try {

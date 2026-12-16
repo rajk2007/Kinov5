@@ -101,8 +101,12 @@ interface TMDBApi {
             if (url.isEmpty()) return null
             val root = IMAGE_BASE_URL.substringBeforeLast('/')
             if (!url.startsWith("$root/")) return url
-            val path = url.removePrefix(root).substringAfter('/', "")
-            return if (path.isEmpty()) url else "$IMAGE_ORIGINAL_ROOT/$path"
+            val sizeAndPath = url.removePrefix("$root/").split('/', limit = 2)
+            return if (sizeAndPath.size < 2 || sizeAndPath[1].isEmpty()) {
+                url
+            } else {
+                "$IMAGE_ORIGINAL_ROOT/${sizeAndPath[1]}"
+            }
         }
 
         /**
