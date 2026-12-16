@@ -511,7 +511,12 @@ private const val UNMEASURED_MIN_BUDGET_MS = 2_000L
             )
         }
         return (measuredRows ?: resolved).ifEmpty { fallback(link) }.also { qualities ->
-            probeResultCache[link.url] = CachedProbe(System.currentTimeMillis(), qualities)
+            val cacheable = qualities.isNotEmpty() && qualities.none { it.selectionKey.startsWith("fallback-") }
+            if (cacheable) {
+                probeResultCache[link.url] = CachedProbe(System.currentTimeMillis(), qualities)
+            } else {
+                Log.w(TAG, "probe cached-miss url=${runCatching { URL(link.url).host }.getOrDefault("")}")
+            }
         }
     }
 
