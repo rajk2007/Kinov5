@@ -57,7 +57,7 @@ private suspend fun getActualFileSize(link: ExtractorLink): Long? = withContext(
                 link.getAllHeaders().forEach { (key, value) -> setRequestProperty(key, value) }
                 if (range != null) setRequestProperty("Range", range)
             }
-            try {
+            return try {
                 connection.connect()
                 val contentRangeTotal = connection.getHeaderField("Content-Range")
                     ?.substringAfterLast('/')?.trim()?.toLongOrNull()?.takeIf { it > 0L }
