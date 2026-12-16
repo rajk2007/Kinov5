@@ -12,7 +12,10 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.activity.compose.BackHandler
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ChevronLeft
+import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -331,384 +334,127 @@ private data class DownloadVersionSection(
     val languages: List<DownloadLanguageSection>,
 )
 
+fun parseAllLanguagesFromLinkName(name: String, originalLanguage: String? = null): List<String> {
+    val vocabulary = listOf(
+        "hindi", "english", "tamil", "telugu", "malayalam", "kannada", "bengali", "marathi",
+        "gujarati", "punjabi", "urdu", "arabic", "french", "german", "spanish", "japanese",
+        "korean", "chinese", "russian", "italian", "portuguese", "turkish", "thai", "indonesian",
+    )
+    val result = mutableListOf<String>()
+    val lower = name.lowercase()
+    vocabulary.forEach { token ->
+        Regex("(?<![a-z])${Regex.escape(token)}(?![a-z])", RegexOption.IGNORE_CASE).findAll(lower).forEach {
+            result += normalizeLanguageName(token)
+        }
+    }
+    if (Regex("(?<![a-z])(?:org|original)(?![a-z])", RegexOption.IGNORE_CASE).containsMatchIn(lower)) {
+        originalLanguage?.takeIf { it.isNotBlank() }?.let { result += normalizeLanguageName(it) }
+    }
+    return result.distinct()
+}
+
 @Composable
 fun DownloadOptionsSheet(
-    links: List<ExtractorLink>,
-    title: String = "",
-    apiName: String = "",
-    isMovie: Boolean = false,
-    originalLanguage: String? = null,
-    downloadedHeights: Set<Int> = emptySet(),
-    onDownload: (ExtractorLink, Int, Long) -> Unit,
-    onDismiss: () -> Unit,
+    links: List<ExtractorLink>, title: String = "", apiName: String = "", isMovie: Boolean = false,
+    originalLanguage: String? = null, downloadedHeights: Set<Int> = emptySet(),
+    onDownload: (ExtractorLink, Int, Long) -> Unit, onDismiss: () -> Unit,
 ) {
+    var sheetStep by remember { mutableStateOf(1) }
+    var chosenLanguage by remember { mutableStateOf<String?>(null) }
     val stableLinkKeys = links.map { it.url }.toSet()
-    val normalized = remember(stableLinkKeys) {
-        filterKdesaLinks(links.distinctBy { it.url })
-            .filterNot { link ->
-                val server = SourceGroups.serverToken(link.name, link.url).lowercase()
-                deadServers.any { server.contains(it) }
-            }
-            .map { link ->
+    val normalized = remember(stableLinkKeys, originalLanguage) {
+        filterKdesaLinks(links.distinctBy { it.url }).filterNot { link ->
+            val server = SourceGroups.serverToken(link.name, link.url).lowercase()
+            deadServers.any { server.contains(it) }
+        }.map { link ->
             if (link.effectiveQuality() != link.quality) ExtractorLink(link.source, link.name, link.url, link.referer, link.effectiveQuality(), link.headers, link.extractorData, link.type, link.audioTracks) else link
         }
     }
-    // V56: a Vexon link is ONE multi-audio stream — its languages
-    // (Hindi, Tamil, Telugu, Malayalam, ...) are inside the manifest's
-    // audio tracks, never in the link name. Read them from the manifest
-    // (the quality probe already fetches it) and expand the link into
-    // ONE ROW PER LANGUAGE, so the sheet shows every language Vexon
-    // really has — exactly like the original app's player track list.
-    // A Vexon "Original" track is re-keyed onto the original-language row
-    // (ONE such tab, merged with BigBang); links whose manifest cannot be
-    // read fall back to the old single original-language row.
     var multiAudioLanguages by remember { mutableStateOf<Map<ExtractorLink, List<String>>>(emptyMap()) }
     val normalizedState = rememberUpdatedState(normalized)
     LaunchedEffect(Unit) {
-        // Probe each URL once. New links arriving from the resolver are added to
-        // the same long-lived composition without cancelling earlier probes.
-        val launchedUrls = mutableSetOf<String>()
+        val launched = mutableSetOf<String>()
         snapshotFlow { normalizedState.value }.collect { current ->
-            current.filter { launchedUrls.add(it.url) }.forEach { link ->
-                launch {
-                    val langs = QualityProbe.probeAudioLanguages(link)
-                    if (langs.isNotEmpty()) multiAudioLanguages = multiAudioLanguages + (link to langs)
-                }
-            }
+            current.filter { launched.add(it.url) }.forEach { link -> launch {
+                val langs = QualityProbe.probeAudioLanguages(link)
+                if (langs.isNotEmpty()) multiAudioLanguages = multiAudioLanguages + (link to langs)
+            } }
         }
     }
-    // V53: re-keyed on originalLanguage so the chips relabel when the TMDB
-    // lookup resolves after the sheet opened. V56: re-keyed on
-    // multiAudioLanguages too, so the Vexon language tabs appear as soon
-    // as its manifest has been read. V57: the tab ORDER is the user's
-    // source priority — Vexon's own languages first, then Orion's (its
-    // language is in the link name), then the original-language row
-    // (BigBang, plus Vexon's "Original" track), and the pure
-    // single-language rows last; alphabetical inside each tier. An
-    // ordered map keeps that order in the tab row, and the FIRST tab is
-    // selected on open, so the Vexon languages are right there — the
-    // user never has to tap anything to find them.
-    // V98: preserve the source/version boundary before grouping audio languages.
-    // The old sheet grouped every link by language first, so sibling files from
-    // Kino V1/V2/V3 were mixed and the quality list for non-original languages
-    // inherited only one provider's top tier.
-    val versionSections = remember(normalized, originalLanguage, multiAudioLanguages) {
-        normalized
-            .groupBy { link -> SourceGroups.serverToken(link.name, link.url) }
-            .map { (server, versionLinks) ->
-                val languageRows = versionLinks.flatMap { link ->
-                    val tracks = multiAudioLanguages[link].orEmpty()
-                    if (tracks.isEmpty()) {
-                        listOf(link.languageKey(originalLanguage) to link.languageKey(originalLanguage))
-                    } else {
-                        tracks.map { track ->
-                            val language = if (track.equals("Original", ignoreCase = true)) {
-                                originalLanguage?.takeIf { it.isNotBlank() } ?: "Original"
-                            } else normalizeLanguageName(track, fallback = originalLanguage ?: "Original")
-                            val label = if (tracks.size > 1) "$language + Multiple" else language
-                            language to label
-                        }
-                    }
-                }
-                val languages = languageRows
-                    .groupBy({ it.first.lowercase() }, { it.second })
-                    .map { (key, labels) ->
-                        val label = labels.firstOrNull { it.startsWith("Hindi", ignoreCase = true) }
-                            ?: labels.firstOrNull().orEmpty()
-                        val links = versionLinks.filter { link ->
-                            val tracks = multiAudioLanguages[link].orEmpty()
-                            if (tracks.isEmpty()) {
-                                link.languageKey(originalLanguage).equals(key, ignoreCase = true)
-                            } else {
-                                tracks.any { track ->
-                                    val language = if (track.equals("Original", ignoreCase = true)) {
-                                        originalLanguage?.takeIf { it.isNotBlank() } ?: "Original"
-                                    } else normalizeLanguageName(track, fallback = originalLanguage ?: "Original")
-                                    language.equals(key, ignoreCase = true)
-                                }
-                            }
-                        }.distinctBy { it.url }
-                        DownloadLanguageSection(key, label, links)
-                    }
-                    .sortedWith(compareBy({ !it.label.startsWith("Hindi", ignoreCase = true) }, { it.label.lowercase() }))
-                DownloadVersionSection(server, SourceGroups.displayName(server), SourceGroups.serverTier(server), languages)
+    fun ExtractorLink.languageSet(originalLanguage: String?): List<String> {
+        val tracks = multiAudioLanguages[this].orEmpty()
+        if (tracks.isNotEmpty()) {
+            val labels = tracks.map { raw ->
+                val language = if (raw.equals("Original", true)) originalLanguage?.takeIf { it.isNotBlank() } ?: "Original" else normalizeLanguageName(raw, originalLanguage ?: "Original")
+                if (tracks.size > 1) "$language + Multiple" else language
             }
-            .sortedWith(compareBy({ it.tier }, { it.label.lowercase() }))
+            return labels.distinct()
+        }
+        return parseAllLanguagesFromLinkName(name, originalLanguage).ifEmpty { listOf(languageKey(originalLanguage)) }
     }
-
-    // V37/V98: probe each newly arrived URL once per sheet open. The launcher
-    // itself is stable, so incremental resolver updates do not cancel probes.
+    val languages = remember(normalized, originalLanguage, multiAudioLanguages) {
+        val counts = linkedMapOf<String, MutableList<ExtractorLink>>()
+        normalized.forEach { link -> link.languageSet(originalLanguage).forEach { label -> counts.getOrPut(label) { mutableListOf() }.add(link) } }
+        val dropped = mutableSetOf<String>()
+        counts.entries.associate { (label, ls) ->
+            val key = label.lowercase()
+            if (!dropped.add(key)) android.util.Log.e("QUALITY_UI", "lang dedup dropped=$label")
+            label to ls.distinctBy { it.url }
+        }.entries.toList().distinctBy { it.key.lowercase() }.sortedBy { it.key.lowercase() }
+    }
+    LaunchedEffect(languages) {
+        android.util.Log.e("QUALITY_UI", "languages=[${languages.joinToString(", ") { (label, ls) -> "$label×${ls.distinctBy { link -> SourceGroups.serverToken(link.name, link.url) }.size}" }}]")
+        if (languages.size == 1 && chosenLanguage == null) { chosenLanguage = languages.first().key; sheetStep = 2 }
+    }
     var probedQualities by remember { mutableStateOf<Map<ExtractorLink, List<ProbedQuality>>>(emptyMap()) }
-    val isProbing = normalized.any { it !in probedQualities }
-
     LaunchedEffect(Unit) {
-        android.util.Log.e("QUALITY_UI", "probe launcher start links=${normalized.size}")
-        android.util.Log.e("QUALITY_UI", "title=$title type=${if (isMovie) "Movie" else "Episode"} api=$apiName")
-        val launchedUrls = mutableSetOf<String>()
-        snapshotFlow { normalizedState.value }.collect { current ->
-            if (current.isNotEmpty()) android.util.Log.e("QUALITY_UI", "probe launcher start links=${current.size}")
-            current.filter { launchedUrls.add(it.url) }.forEach { link ->
-                launch {
-                    android.util.Log.e("QUALITY_UI", "probing url=${link.url} type=${getActualLinkType(link)}")
-                    val qualities = QualityProbe.probeVideoQualities(link)
-                    android.util.Log.e("QUALITY_UI", "probe done url=${runCatching { URL(link.url).host }.getOrDefault("")} heights=${qualities.map { it.height }.filter { it > 0 }.distinct().sortedDescending()}")
-                    probedQualities = probedQualities + (link to qualities)
-                }
-            }
-        }
+        val launched = mutableSetOf<String>()
+        snapshotFlow { normalizedState.value }.collect { current -> current.filter { launched.add(it.url) }.forEach { link -> launch { probedQualities = probedQualities + (link to QualityProbe.probeVideoQualities(link)) } } }
     }
-
-    fun qualityBucket(height: Int, width: Int = 0): Int {
-        val heightBucket = height.takeIf { it > 0 }?.let(::heightToQualitiesInt) ?: 0
-        val widthBucket = when {
-            width >= 3840 -> 2160
-            width >= 1920 -> 1080
-            width >= 1280 -> 720
-            width >= 854 -> 480
-            else -> 0
-        }
-        return maxOf(heightBucket, widthBucket)
-    }
-
-    fun qualityLabel(bucket: Int): String {
-        return when (bucket) {
-            2160 -> "2160p"
-            1080 -> "1080p"
-            720 -> "720p"
-            480 -> "480p"
-            else -> "${bucket}p"
-        }
-    }
-
-    fun directHostRank(url: String): Int {
-        val host = runCatching { URL(url).host.lowercase() }.getOrDefault("")
-        return when {
-            host.contains("pixeldrain") -> 0
-            host.contains("cryptonewz") || host.contains("googleusercontent") -> 2
-            else -> 1
-        }
-    }
-
-    fun chooseBest(options: List<QualityOption>): QualityOption = options
-        .withIndex()
-        .sortedWith(
-            compareByDescending<IndexedValue<QualityOption>> { it.value.estimatedSizeBytes ?: 0L }
-                .thenBy { directHostRank(it.value.link.url) }
-                .thenBy { it.index },
-        )
-        .first().value
-
+    fun qualityBucket(height: Int, width: Int = 0): Int = maxOf(height.takeIf { it > 0 }?.let(::heightToQualitiesInt) ?: 0, when { width >= 3840 -> 2160; width >= 1920 -> 1080; width >= 1280 -> 720; width >= 854 -> 480; else -> 0 })
+    fun qualityLabel(bucket: Int) = when (bucket) { 2160 -> "2160p"; 1080 -> "1080p"; 720 -> "720p"; 480 -> "480p"; else -> "${bucket}p" }
+    fun chooseBest(options: List<QualityOption>) = options.withIndex().sortedWith(compareByDescending<IndexedValue<QualityOption>> { it.value.estimatedSizeBytes ?: 0L }.thenBy { SourceGroups.serverTier(SourceGroups.serverToken(it.value.link.name, it.value.link.url)) }.thenBy { it.index }).first().value
     fun buildQualityOptions(sectionLinks: List<ExtractorLink>): List<QualityOption> {
-        val directOptions = sectionLinks.filter { getActualLinkType(it) != "HLS" }.map { link ->
-            val parsed = parseKdesaQuality(link.name) ?: parseQualityFromLinkName(link.name)
-            val rawHeight = parsed?.let(::getQualityFromName) ?: link.effectiveQuality()
-            val height = rawHeight.takeIf { it > 0 && it != Qualities.Unknown.value } ?: 0
-            val bucket = qualityBucket(height)
-            val label = if (bucket > 0) qualityLabel(bucket) else "Original Quality"
-            QualityOption("${link.url}|direct:$bucket", label, 0, height, link, link.url, null)
-        }
-        val directByTier = directOptions.groupBy { if (it.height > 0) heightToQualitiesInt(it.height) else 0 }
-            .values.map(::chooseBest)
-
-        val hlsLinks = sectionLinks.filter { getActualLinkType(it) == "HLS" }
-        val resolved = hlsLinks.flatMap { link ->
-            probedQualities[link].orEmpty().mapNotNull { probed ->
-                val height = probed.height.takeIf { it > 0 }
-                    ?: probed.measuredLabel?.let { parseQualityFromLinkName(it)?.let(::getQualityFromName) }
-                        ?.takeIf { it > 0 }
-                height?.let {
-                    val bucket = qualityBucket(it, probed.width)
-                    val label = if (probed.width > 0 && bucket != heightToQualitiesInt(it)) {
-                        "${probed.width}×$it (${qualityLabel(bucket)})"
-                    } else {
-                        qualityLabel(bucket)
-                    }
-                    QualityOption(
-                        "${link.url}|${probed.selectionKey}", label, 0, bucket,
-                        link, probed.variantUrl, probed.estimatedSizeBytes,
-                    )
-                }
-            }
-        }
-        val hlsByTier = resolved.groupBy { heightToQualitiesInt(it.height) }
-            .values.map { candidates ->
-                candidates.maxWithOrNull(compareBy<QualityOption> { it.height }.thenBy { it.estimatedSizeBytes ?: 0L })!!
-            }.toMutableList()
-        val failedHlsRows = if (hlsLinks.isNotEmpty() && resolved.isEmpty() && hlsLinks.all { it in probedQualities }) {
-            hlsLinks.map { link ->
-                val parsed = parseKdesaQuality(link.name) ?: parseQualityFromLinkName(link.name)
-                val bucket = parsed?.let(::getQualityFromName)?.let(::qualityBucket) ?: 0
-                QualityOption(
-                    "${link.url}|hls-fallback",
-                    if (bucket > 0) qualityLabel(bucket) else "Original Quality",
-                    0,
-                    bucket,
-                    link,
-                    link.url,
-                    probedQualities[link].orEmpty().maxOfOrNull { it.estimatedSizeBytes ?: 0L }?.takeIf { it > 0L },
-                )
-            }
-        } else {
-            emptyList()
-        }
-        if (hlsLinks.isNotEmpty() && failedHlsRows.isEmpty()) {
-            val top = hlsByTier.maxOfOrNull { heightToQualitiesInt(it.height) }
-                ?: hlsLinks.flatMap { probedQualities[it].orEmpty() }.mapNotNull {
-                    it.measuredLabel?.let { label -> parseQualityFromLinkName(label)?.let(::getQualityFromName) }
-                }.maxOrNull()
-            hlsByTier += QualityOption(
-                "${hlsLinks.first().url}|hls-auto",
-                "Auto (best: ${top?.let(::qualityLabel) ?: "Original Quality"})",
-                0, 0, hlsLinks.first(), hlsLinks.first().url,
-                hlsLinks.flatMap { probedQualities[it].orEmpty() }.maxOfOrNull { it.estimatedSizeBytes ?: 0L }?.takeIf { it > 0L },
-            )
-        }
-        return (directByTier + if (failedHlsRows.isNotEmpty()) failedHlsRows else hlsByTier)
-            .sortedWith(compareByDescending<QualityOption> { it.height }.thenByDescending { it.estimatedSizeBytes ?: 0L })
-            .distinctBy { if (it.height > 0) "tier:${heightToQualitiesInt(it.height)}" else it.id.substringBefore('|') + "|auto" }
-            .ifEmpty { sectionLinks.map { link -> QualityOption("${link.url}|direct", "Original Quality", 0, 0, link, link.url, null) } }
+        val direct = sectionLinks.filter { getActualLinkType(it) != "HLS" }.map { link ->
+            val parsed = parseKdesaQuality(link.name) ?: parseQualityFromLinkName(link.name); val height = (parsed?.let(::getQualityFromName) ?: link.effectiveQuality()).takeIf { it > 0 && it != Qualities.Unknown.value } ?: 0; val bucket = qualityBucket(height)
+            QualityOption("${link.url}|direct:$bucket", if (bucket > 0) qualityLabel(bucket) else "Original Quality", 0, height, link, link.url, null)
+        }.groupBy { if (it.height > 0) heightToQualitiesInt(it.height) else 0 }.values.map(::chooseBest)
+        val hls = sectionLinks.filter { getActualLinkType(it) == "HLS" }
+        val resolved = hls.flatMap { link -> probedQualities[link].orEmpty().mapNotNull { p -> val h = p.height.takeIf { it > 0 } ?: p.measuredLabel?.let { parseQualityFromLinkName(it)?.let(::getQualityFromName) }; h?.let { q -> val b=qualityBucket(q,p.width); QualityOption("${link.url}|${p.selectionKey}", if (p.width > 0 && b != heightToQualitiesInt(q)) "${p.width}×$q (${qualityLabel(b)})" else qualityLabel(b), 0, b, link, p.variantUrl, p.estimatedSizeBytes) } } }
+        val byTier = resolved.groupBy { heightToQualitiesInt(it.height) }.values.map(::chooseBest).toMutableList()
+        if (hls.isNotEmpty() && byTier.isNotEmpty()) byTier += QualityOption("${hls.first().url}|auto", "Auto (best: ${qualityLabel(byTier.maxOf { it.height })})", 0, 0, hls.first(), hls.first().url, byTier.maxOfOrNull { it.estimatedSizeBytes ?: 0L })
+        return (direct + byTier).sortedByDescending { it.height }.distinctBy { if (it.height > 0) "tier:${heightToQualitiesInt(it.height)}" else it.label }.ifEmpty { sectionLinks.map { QualityOption("${it.url}|direct", "Original Quality", 0, 0, it, it.url, null) } }
     }
-
-    val sectionOptions = remember(probedQualities, versionSections, normalized) {
-        versionSections.flatMap { version ->
-            version.languages.map { language ->
-                val sectionQualities = language.links.flatMap { probedQualities[it].orEmpty() }
-                val probedHeights = sectionQualities.mapNotNull { quality ->
-                    quality.height.takeIf { it > 0 }?.let { qualityBucket(it, quality.width) }
-                        ?: quality.measuredLabel?.let { parseQualityFromLinkName(it)?.let(::getQualityFromName) }
-                }.distinct().sortedDescending()
-                val mode = when {
-                    language.links.any { getActualLinkType(it) == "HLS" } && probedHeights.isNotEmpty() -> "hls-variants"
-                    language.links.any { getActualLinkType(it) == "HLS" } -> "hls-auto"
-                    else -> "direct"
-                }
-                android.util.Log.e(
-                    "QUALITY_UI",
-                    "section=${version.label}|${language.label} links=${language.links.size} probedHeights=$probedHeights mode=$mode",
-                )
-                val options = buildQualityOptions(language.links).map { option ->
-                    option.copy(id = "${version.server}|${language.key}|${option.id}")
-                }
-                Triple("${version.server}|${language.key}", "${version.label} · ${language.label}", options)
-            }
-        }
-    }
-    val qualityOptions = sectionOptions.flatMap { it.third }
-    var selectedId by remember(qualityOptions, downloadedHeights) {
-        mutableStateOf(qualityOptions.firstOrNull { it.height !in downloadedHeights }?.id.orEmpty())
-    }
-    val selectedOption = qualityOptions.firstOrNull { it.id == selectedId }
+    val candidateLinks = normalized.filter { link -> chosenLanguage?.let { selected -> link.languageSet(originalLanguage).any { it.equals(selected, true) } } == true }
+    val qualityOptions = remember(candidateLinks, probedQualities) { buildQualityOptions(candidateLinks).map { it.copy(id = "${it.link.url}|${it.label}") } }
+    val selectedOption = qualityOptions.firstOrNull { it.height !in downloadedHeights } ?: qualityOptions.firstOrNull()
     val measuredSizes = remember { mutableStateMapOf<String, Long>() }
     val sampledIds = remember { mutableStateOf<Set<String>>(emptySet()) }
-    var sizeSamplingDone by remember { mutableStateOf(false) }
-    LaunchedEffect(qualityOptions.map { it.id }.toSet()) {
-        val unsampled = qualityOptions.filter { it.id !in measuredSizes && it.id !in sampledIds.value }
-        if (unsampled.isEmpty()) {
-            sizeSamplingDone = true
-            return@LaunchedEffect
-        }
-        sizeSamplingDone = false
-        coroutineScope {
-            unsampled.map { option ->
-                launch {
-                    var sampleReturned = false
-                    try {
-                        val size = withTimeoutOrNull(20_000L) {
-                            val sampled = when {
-                                getActualLinkType(option.link) == "HLS" -> QualityProbe.sampleVariantSize(option.link, option.variantUrl)
-                                else -> getActualFileSize(option.link)
-                            }
-                            sampled ?: if (getActualLinkType(option.link) == "HLS" && option.variantUrl != option.link.url) {
-                                QualityProbe.measureExactSizeForVariant(option.link, option.variantUrl)
-                            } else null
-                        }
-                        sampleReturned = size != null
-                        if (size != null && size > MIN_REAL_FILE_SIZE_BYTES) {
-                            measuredSizes[option.id] = size
-                            android.util.Log.e(
-                                "QUALITY_UI",
-                                "size sampled url=${runCatching { URL(option.link.url).host }.getOrDefault("")} bytes=$size",
-                            )
-                        } else if (size != null) {
-                            android.util.Log.e(
-                                "QUALITY_UI",
-                                "size rejected url=${runCatching { URL(option.link.url).host }.getOrDefault("")} bytes=$size",
-                            )
-                        }
-                    } finally {
-                        sampledIds.value = sampledIds.value + option.id
-                        android.util.Log.e("QUALITY_UI", "size settled id=${option.id} sampled=$sampleReturned")
-                    }
-                }
-            }.joinAll()
-        }
-        sizeSamplingDone = qualityOptions.all { it.id in measuredSizes || it.id in sampledIds.value }
+    LaunchedEffect(sheetStep, chosenLanguage, qualityOptions.map { it.id }) {
+        if (sheetStep != 2) return@LaunchedEffect
+        coroutineScope { qualityOptions.filter { it.id !in sampledIds.value }.map { option -> launch { val size = withTimeoutOrNull(20_000L) { if (getActualLinkType(option.link) == "HLS") QualityProbe.sampleVariantSize(option.link, option.variantUrl) else getActualFileSize(option.link) }; if (size != null && size > MIN_REAL_FILE_SIZE_BYTES) measuredSizes[option.id] = size; sampledIds.value += option.id; android.util.Log.e("QUALITY_UI", "size settled id=${option.id} sampled=${size != null}") } }.joinAll() }
     }
-    LaunchedEffect(qualityOptions) {
-        android.util.Log.e("QUALITY_UI", "displaying options=${sectionOptions.map { it.second to it.third.map { option -> option.label } }}")
-    }
+    fun download(option: QualityOption) { val isHls = getActualLinkType(option.link) == "HLS"; val realUrl = if (isHls) cleanDownloadUrl(option.link.url) else cleanDownloadUrl(option.variantUrl); val variant = if (isHls && option.height > 0 && option.variantUrl != option.link.url) option.variantUrl else option.link.extractorData; val link = if (realUrl != option.link.url || variant != option.link.extractorData || option.height > 0 && !isHls) ExtractorLink(option.link.source, option.link.name, realUrl, option.link.referer, heightToQualitiesInt(option.height), option.link.headers, variant, option.link.type, option.link.audioTracks) else option.link; onDownload(link, option.height, measuredSizes[option.id] ?: option.estimatedSizeBytes ?: 0L) }
+    BackHandler(sheetStep == 2) { sheetStep = 1; chosenLanguage = null }
     Column(Modifier.fillMaxWidth().background(Color(0xFF121212)).clip(RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp))) {
         Row(Modifier.fillMaxWidth().padding(16.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
-            Text("Download Options", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+            Row(verticalAlignment = Alignment.CenterVertically) { if (sheetStep == 2) IconButton(onClick = { sheetStep = 1; chosenLanguage = null }) { Icon(Icons.Default.ChevronLeft, "Back", tint = Color.White) }; Text("Download Options${chosenLanguage?.let { " · $it" }.orEmpty()}", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold) }
             IconButton(onClick = onDismiss) { Icon(Icons.Default.Close, "Close", tint = Color.White) }
         }
-        Text("Versions · languages", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
-        if (isProbing && sectionOptions.isEmpty()) {
-            Row(Modifier.padding(16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                CircularProgressIndicator(Modifier.size(20.dp), color = Color(0xFFE50914))
-                Text("Detecting available qualities…", color = Color.Gray)
-            }
-        } else {
-            LazyColumn(
-                modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp).padding(horizontal = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                sectionOptions.forEach { (sectionKey, sectionLabel, options) ->
-                    item(key = "header:$sectionKey") {
-                        Text(sectionLabel, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 8.dp, bottom = 2.dp))
-                    }
-                    items(options, key = { it.id }) { option ->
-                        val selected = option.id == selectedId
-                        val downloaded = option.height in downloadedHeights
-                        val qualityDisplay = if (option.width > 0 && option.height > 0) "${option.width}×${option.height} (${option.label})" else option.label
-                        val measured = measuredSizes[option.id]?.takeIf { it > 0L }
-                        val display = when {
-                            measured != null -> "$qualityDisplay · ${formatFileSize(measured)}"
-                            option.id in sampledIds.value -> "$qualityDisplay · size unavailable"
-                            else -> "$qualityDisplay · measuring size…"
-                        }
-                        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).border(1.dp, if (selected) Color(0xFFE50914) else Color(0xFF333333), RoundedCornerShape(8.dp)).background(if (selected) Color(0xFF2A2A2A) else Color(0xFF1A1A1A)).clickable(enabled = !downloaded) { selectedId = option.id }.padding(16.dp, 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f)) {
-                                Text(display, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                                if (downloaded) Text("Downloaded", color = Color(0xFFE50914), fontSize = 11.sp, fontWeight = FontWeight.Medium)
-                            }
-                            Box(Modifier.size(20.dp).clip(CircleShape).border(2.dp, if (selected) Color(0xFFE50914) else Color.Gray, CircleShape).padding(3.dp)) {
-                                if (selected) Box(Modifier.fillMaxSize().clip(CircleShape).background(Color(0xFFE50914)))
-                            }
-                        }
-                    }
+        if (sheetStep == 1) {
+            if (languages.isEmpty()) CircularProgressIndicator(Modifier.padding(16.dp), color = Color(0xFFE50914)) else LazyColumn(Modifier.fillMaxWidth().heightIn(max = 420.dp).padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(languages, key = { it.key.lowercase() }) { (label, ls) ->
+                    val versions = ls.map { SourceGroups.displayName(SourceGroups.serverToken(it.name, it.url)) }.distinct().sortedBy { SourceGroups.serverTier(SourceGroups.serverToken(it, it)) }
+                    Row(Modifier.fillMaxWidth().clickable { chosenLanguage = label; sheetStep = 2 }.padding(16.dp, 12.dp), verticalAlignment = Alignment.CenterVertically) { Column(Modifier.weight(1f)) { Text(label, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold); Text("${buildQualityOptions(ls).distinctBy { it.label }.size} qualities · ${versions.take(3).joinToString(", ")}${if (versions.size > 3) " +${versions.size - 3} more" else ""}", color = Color.Gray, fontSize = 13.sp) }; Icon(Icons.Default.KeyboardArrowRight, "Choose", tint = Color.White) }
                 }
             }
-        }
-        Button(onClick = {
-            selectedOption?.let { option ->
-                // The probed HLS variant is only a quality selection. Keep the original
-                // master URL so the downloader can resolve its audio/subtitle renditions.
-                val isHls = getActualLinkType(option.link) == "HLS"
-                val realUrl = if (isHls) cleanDownloadUrl(option.link.url) else cleanDownloadUrl(option.variantUrl)
-                // V89: a concrete HLS row also names the EXACT variant the
-                // user tapped. A variant the manifest describes only by
-                // bandwidth has no height to pick by — the probe MEASURED
-                // it — so the row's variant URL travels in extractorData
-                // and the downloader takes that variant instead of guessing
-                // by height. Rows that carry no variant of their own (Auto)
-                // leave extractorData untouched.
-                val tappedVariant = if (isHls && option.height > 0 && option.variantUrl != option.link.url) option.variantUrl else option.link.extractorData
-                val downloadLink = if (realUrl != option.link.url || tappedVariant != option.link.extractorData || option.height > 0 && !isHls) ExtractorLink(option.link.source, option.link.name, realUrl, option.link.referer, heightToQualitiesInt(option.height), option.link.headers, tappedVariant, option.link.type, option.link.audioTracks) else option.link
-                onDownload(downloadLink, option.height, measuredSizes[option.id] ?: option.estimatedSizeBytes ?: 0L)
+        } else {
+            if (qualityOptions.isEmpty()) Text("Detecting available qualities…", color = Color.Gray, modifier = Modifier.padding(16.dp)) else LazyColumn(Modifier.fillMaxWidth().heightIn(max = 420.dp).padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(qualityOptions, key = { it.id }) { option ->
+                    val downloaded = option.height in downloadedHeights; val measured = measuredSizes[option.id]?.takeIf { it > 0L }; val quality = if (option.width > 0 && option.height > 0) "${option.width}×${option.height} (${option.label})" else option.label; val size = measured?.let(::formatFileSize) ?: if (option.id in sampledIds.value) "size unavailable" else "measuring …"; val text = "$quality · via ${SourceGroups.displayName(SourceGroups.serverToken(option.link.name, option.link.url))} · $size"
+                    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(Color(0xFF1A1A1A)).clickable(enabled = !downloaded) { download(option) }.padding(16.dp, 12.dp), verticalAlignment = Alignment.CenterVertically) { Column(Modifier.weight(1f)) { Text(text, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold); if (downloaded) Text("Downloaded", color = Color(0xFFE50914), fontSize = 11.sp) } }
+                }
             }
-        }, enabled = selectedOption != null && selectedOption.height !in downloadedHeights && !isProbing, modifier = Modifier.fillMaxWidth().padding(16.dp).height(50.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE50914))) {
-            Icon(Icons.Default.PlayArrow, null, tint = Color.White); Spacer(Modifier.width(8.dp)); Text("Download", color = Color.White, fontWeight = FontWeight.Bold)
         }
     }
 }
