@@ -214,10 +214,10 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
 ), PlayerView.Callbacks {
     // Links are expensive to resolve, so keep them across result-fragment recreation.
     private val prefetchingDownloadLinks = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
-    private var downloadSheetDialog: BottomSheetDialog? = null
     private var lastDownloadSheetClickAt = 0L
 
     companion object {
+        private var activeDownloadSheet: BottomSheetDialog? = null
         private val persistentDownloadLinks =
             java.util.concurrent.ConcurrentHashMap<String, List<ExtractorLink>>()
 
@@ -380,7 +380,9 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
         ep: ResultEpisode,
         downloadEpisodes: List<ResultEpisode> = listOf(ep),
     ) {
-        if (downloadSheetDialog?.isShowing == true) return
+        if (activeDownloadSheet?.isShowing == true) return
+        activeDownloadSheet?.dismiss()
+        activeDownloadSheet = null
         val now = SystemClock.elapsedRealtime()
         if (now - lastDownloadSheetClickAt < 400L) return
         lastDownloadSheetClickAt = now
@@ -522,9 +524,9 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
         // Render the selector once. Cached links are immediately usable; otherwise the same
         // selector shape is visible while links are resolved in the background.
         dialog.setContentView(composeView)
-        downloadSheetDialog = dialog
+        activeDownloadSheet = dialog
         dialog.setOnDismissListener {
-            if (downloadSheetDialog === dialog) downloadSheetDialog = null
+            if (activeDownloadSheet === dialog) activeDownloadSheet = null
         }
         dialog.show()
 
@@ -1227,6 +1229,8 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
         syncBinding = null
         recommendationBinding = null
         activity?.detachBackPressedCallback(this@ResultFragmentPhone.toString())
+        activeDownloadSheet?.dismiss()
+        activeDownloadSheet = null
         super.onDestroyView()
     }
 
