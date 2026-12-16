@@ -400,7 +400,7 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
             return
         }
         // V78: the external original-language lookup is gone; "Original" stays as-is.
-        val linksState = androidx.compose.runtime.mutableStateOf(cachedLinks)
+        val linksState = androidx.compose.runtime.mutableStateOf(cachedLinks.distinctBy { it.url })
         composeView.setContent {
             val links = linksState.value
             val selectedLang = links.firstOrNull()?.languageKey(tmdbOriginalLanguage.value).orEmpty()
@@ -527,25 +527,38 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
                 // is refused. The Compose state grows without replacing the UI.
                 val links = run {
                     val resolved = mutableListOf<ExtractorLink>()
+                    val seenUrls = mutableSetOf<String>()
+                    val accumulated = LinkedHashMap<String, ExtractorLink>()
+                    linksState.value.forEach { cached ->
+                        accumulated[cached.url] = cached
+                        seenUrls += cached.url
+                    }
                     val data = ep.data.takeIf { !APIRepository.isInvalidData(it) } ?: pageUrl
                     APIRepository(api).loadLinks(
                         data = data,
                         isCasting = false,
                         subtitleCallback = { },
                         callback = { link ->
-                            resolved += link
+                            if (seenUrls.add(link.url)) resolved += link
                             val progressive = filterDownloadLinks(resolved)
+                            progressive.forEach { candidate -> accumulated.putIfAbsent(candidate.url, candidate) }
                             lifecycleScope.launch(Dispatchers.Main) {
-                                if (isAdded && dialog.isShowing) linksState.value = progressive
+                                if (isAdded && dialog.isShowing) linksState.value = accumulated.values.toList()
                             }
                         },
                     )
-                    filterDownloadLinks(resolved).also {
-                        cacheDownloadLinks(cacheKey, it)
+                    filterDownloadLinks(resolved).also { filtered ->
+                        filtered.forEach { candidate -> accumulated.putIfAbsent(candidate.url, candidate) }
+                        cacheDownloadLinks(cacheKey, accumulated.values.toList())
                     }
                 }
                 withContext(Dispatchers.Main) {
-                    if (isAdded && dialog.isShowing) linksState.value = links
+                    if (isAdded && dialog.isShowing) {
+                        val merged = LinkedHashMap<String, ExtractorLink>()
+                        linksState.value.forEach { current -> merged[current.url] = current }
+                        links.forEach { current -> merged.putIfAbsent(current.url, current) }
+                        linksState.value = merged.values.toList()
+                    }
                 }
             } catch (error: Exception) {
                 logError(error)

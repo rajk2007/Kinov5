@@ -309,8 +309,9 @@ fun DownloadOptionsSheet(
     onDownload: (ExtractorLink, Int, Long) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val normalized = remember(links) {
-        filterKdesaLinks(links)
+    val stableLinkKeys = links.map { it.url }.toSet()
+    val normalized = remember(stableLinkKeys) {
+        filterKdesaLinks(links.distinctBy { it.url })
             .filterNot { link ->
                 val server = SourceGroups.serverToken(link.name, link.url).lowercase()
                 deadServers.any { server.contains(it) }
