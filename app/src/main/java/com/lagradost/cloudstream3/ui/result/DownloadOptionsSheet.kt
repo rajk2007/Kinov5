@@ -48,20 +48,33 @@ private val deadServers = listOf("10gbps", "10 gbps")
 
 private suspend fun getActualFileSize(link: ExtractorLink): Long? = withContext(Dispatchers.IO) {
     runCatching {
-        (URL(link.url).openConnection() as HttpURLConnection).apply {
-            requestMethod = "HEAD"
-            connectTimeout = 5_000
-            readTimeout = 5_000
-            instanceFollowRedirects = true
-            link.getAllHeaders().forEach { (key, value) -> setRequestProperty(key, value) }
-        }.let { connection ->
+        fun readLength(method: String, range: String? = null): Long? {
+            val connection = (URL(link.url).openConnection() as HttpURLConnection).apply {
+                requestMethod = method
+                connectTimeout = 5_000
+                readTimeout = 5_000
+                instanceFollowRedirects = true
+                link.getAllHeaders().forEach { (key, value) -> setRequestProperty(key, value) }
+                if (range != null) setRequestProperty("Range", range)
+            }
             try {
                 connection.connect()
-                connection.contentLengthLong.takeIf { it > 0L }
+                val contentRangeTotal = connection.getHeaderField("Content-Range")
+                    ?.substringAfterLast('/')?.trim()?.toLongOrNull()?.takeIf { it > 0L }
+                val contentLength = connection.contentLengthLong.takeIf { it > 0L }
+                when {
+                    contentRangeTotal != null -> contentRangeTotal
+                    method == "GET" && connection.responseCode in 200..299 -> contentLength
+                    method == "HEAD" -> contentLength
+                    else -> null
+                }
             } finally {
                 connection.disconnect()
             }
         }
+        readLength("HEAD")
+            ?: readLength("GET", "bytes=0-0")
+            ?: readLength("GET")
     }.getOrNull()
 }
 
@@ -564,7 +577,13 @@ fun DownloadOptionsSheet(
                             QualityProbe.measureExactSizeForVariant(option.link, option.variantUrl)
                         } else null
                     }
-                    if (size != null && size > 0L) measuredSizes[option.id] = size
+                    if (size != null && size > 0L) {
+                        measuredSizes[option.id] = size
+                        android.util.Log.e(
+                            "QUALITY_UI",
+                            "size sampled url=${runCatching { URL(option.link.url).host }.getOrDefault("")} bytes=$size",
+                        )
+                    }
                 }
             }.joinAll()
         }
