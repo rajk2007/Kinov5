@@ -6,6 +6,9 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.MediaExtractor
@@ -50,6 +53,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.io.FileOutputStream
+import java.io.BufferedOutputStream
+import java.io.RandomAccessFile
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.SocketTimeoutException
@@ -88,6 +93,7 @@ data class DirectDownloadItem(
     val headers: Map<String, String> = emptyMap(),
     // V89: the exact HLS variant row the user tapped (null for Auto)
     val variantUrl: String? = null,
+    val pausedByUser: Boolean = false,
 )
 
 enum class DirectDownloadStatus { PENDING, DOWNLOADING, PAUSED, COMPLETED, FAILED }
@@ -180,6 +186,7 @@ object DirectDownloadManager {
     private var appContext: Context? = null
     private var hasLoadedPersistedDownloads = false
     private var lastPersistAt = 0L
+    private var networkCallbackRegistered = false
 
     /** Toasts may be requested by the IO download scope, so always post them to Main. */
     private fun showToastSafe(context: Context, message: String, duration: Int = Toast.LENGTH_LONG) {
@@ -194,6 +201,7 @@ object DirectDownloadManager {
             loadPersistedDownloads()
             hasLoadedPersistedDownloads = true
         }
+        registerNetworkCallback()
         createNotificationChannel()
     }
 
@@ -486,7 +494,7 @@ object DirectDownloadManager {
         val connection = URL(url).openConnection() as HttpURLConnection
         return try {
             connection.connectTimeout = 15_000
-            connection.readTimeout = 30_000
+            connection.readTimeout = 60_000
             connection.requestMethod = "GET"
             connection.setRequestProperty("User-Agent", USER_AGENT)
             headers.forEach { (key, value) -> connection.setRequestProperty(key, value) }
@@ -617,6 +625,30 @@ object DirectDownloadManager {
             ?: fresh.minByOrNull { rank(it) }
     }
 
+    private fun isInternetUp(): Boolean {
+        val context = appContext ?: return false
+        val manager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
+        val network = manager.activeNetwork ?: return false
+        val caps = manager.getNetworkCapabilities(network) ?: return false
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+    }
+
+    private fun registerNetworkCallback() {
+        if (networkCallbackRegistered) return
+        val manager = appContext?.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        runCatching {
+            manager.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    _activeDownloads.value.values.filter { it.status == DirectDownloadStatus.PAUSED && !it.pausedByUser && it.error?.contains("Network connection lost") == true }.forEach { item ->
+                        Log.e(TAG, "auto-resumed id=${item.id} on network available")
+                        resumeDownload(item.id)
+                    }
+                }
+            })
+            networkCallbackRegistered = true
+        }.onFailure { Log.w(TAG, "Could not register download network callback", it) }
+    }
+
     fun pauseDownload(downloadId: String) {
         Log.d(TAG, "Pausing download without deleting partial data: $downloadId")
         // Disconnect first so a blocking read wakes up promptly; cancellation then preserves
@@ -625,7 +657,7 @@ object DirectDownloadManager {
             runCatching { connection.disconnect() }
         }
         downloadJobs.remove(downloadId)?.cancel()
-        updateItem(downloadId) { it.copy(status = DirectDownloadStatus.PAUSED, speed = "", eta = "") }
+        updateItem(downloadId) { it.copy(status = DirectDownloadStatus.PAUSED, speed = "", eta = "", pausedByUser = true, error = null) }
         persistDownloads(force = true)
         updateDownloadNotification(downloadId)
     }
@@ -666,7 +698,7 @@ object DirectDownloadManager {
             type = if (isHlsUrl(item.url)) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO,
         )
         Log.e(TAG, "Resume link created: referer=${link.referer.isNotBlank()}, headers=${link.headers.keys}, type=${link.type}")
-        updateItem(downloadId) { it.copy(status = DirectDownloadStatus.DOWNLOADING, error = null, speed = "", eta = "") }
+        updateItem(downloadId) { it.copy(status = DirectDownloadStatus.DOWNLOADING, error = null, speed = "", eta = "", pausedByUser = false) }
         persistDownloads(force = true)
         updateDownloadNotification(downloadId)
         val job = downloadScope.launch {
@@ -716,6 +748,38 @@ object DirectDownloadManager {
         _activeDownloads.value = _activeDownloads.value - downloadId
         persistDownloads(force = true)
         cancelNotification(downloadId, context)
+    }
+
+    private suspend fun downloadDirectSegmented(downloadId: String, link: ExtractorLink, tempFile: File, totalBytes: Long): Boolean = coroutineScope {
+        val chunkSize = 8L * 1024L * 1024L
+        val chunks = (0 until totalBytes step chunkSize).map { start -> start until minOf(totalBytes, start + chunkSize) }
+        val gate = java.util.concurrent.Semaphore(6)
+        RandomAccessFile(tempFile, "rw").use { it.setLength(totalBytes) }
+        val completed = AtomicLong(0L)
+        Log.e("TURBO", "id=$downloadId mode=segmented ranges=6 total=$totalBytes")
+        chunks.map { range -> async(Dispatchers.IO) {
+            gate.acquire()
+            try {
+                var last: Throwable? = null
+                repeat(3) { attempt ->
+                    try {
+                        val connection = (URL(link.url).openConnection() as HttpURLConnection).apply {
+                            connectTimeout = 15_000; readTimeout = 60_000; instanceFollowRedirects = true
+                            requestHeaders(link).forEach { (key, value) -> setRequestProperty(key, value) }
+                            setRequestProperty("Range", "bytes=${range.first}-${range.last}")
+                        }
+                        try {
+                            require(connection.responseCode == HttpURLConnection.HTTP_PARTIAL) { "Range request returned ${connection.responseCode}" }
+                            val buffer = ByteArray(256 * 1024); var offset = range.first.toLong()
+                            connection.inputStream.use { input -> RandomAccessFile(tempFile, "rw").use { output -> output.seek(offset); while (true) { val count=input.read(buffer); if (count < 0) break; output.write(buffer,0,count); offset += count; val done=completed.addAndGet(count.toLong()); if (done == totalBytes || done % (4L*1024*1024) < count) updateItem(downloadId) { it.copy(downloadedBytes=done,totalBytes=totalBytes,progress=(done*100/totalBytes).toInt()) } } } }
+                            return@async
+                        } finally { connection.disconnect() }
+                    } catch (error: Throwable) { last=error; if (attempt < 2) delay(1000L * (attempt + 1)) }
+                }
+                throw IOException("Segment ${range.first}-${range.last} failed", last)
+            } finally { gate.release() }
+        } }.awaitAll()
+        true
     }
 
     private suspend fun executeDownload(context: Context, downloadId: String, link: ExtractorLink): Boolean {
@@ -873,6 +937,15 @@ object DirectDownloadManager {
                             ?: connection.contentLengthLong.takeIf { it > 0L }?.let { startingBytes + it }
                     }
                     val totalBytes = authoritativeTotalBytes ?: item.totalBytes
+                    if (existingBytes == 0L && responseCode == HttpURLConnection.HTTP_OK && totalBytes > 32L * 1024L * 1024L && connection.getHeaderField("Accept-Ranges").equals("bytes", true)) {
+                        connection.disconnect()
+                        downloadDirectSegmented(downloadId, link, tempFile, totalBytes)
+                        if (!currentCoroutineContext().isActive) throw CancellationException()
+                        finalizeDownload(downloadId, outputFile, tempFile)
+                        showCompletedNotification(downloadId)
+                        return true
+                    }
+                    Log.e("TURBO", "id=$downloadId mode=single")
                     updateItem(downloadId) {
                         it.copy(
                             status = DirectDownloadStatus.DOWNLOADING,
@@ -885,8 +958,8 @@ object DirectDownloadManager {
                     var lastUpdate = System.currentTimeMillis()
                     val startTime = lastUpdate
                     connection.inputStream.use { input ->
-                        FileOutputStream(tempFile, append).use { output ->
-                            val buffer = ByteArray(64 * 1024)
+                        BufferedOutputStream(FileOutputStream(tempFile, append), 256 * 1024).use { output ->
+                            val buffer = ByteArray(256 * 1024)
                             while (currentCoroutineContext().isActive) {
                                 val count = input.read(buffer)
                                 if (count == -1) break
@@ -1371,7 +1444,7 @@ throw IOException("Download failed after $MAX_RETRIES attempts.")
             return true
         } catch (error: Exception) {
             tempFile?.delete()
-            if (isNetworkError(error) && downloadJobs[downloadId] != null) {
+            if (isNetworkError(error) && !isInternetUp() && downloadJobs[downloadId] != null) {
                 updateItem(downloadId) { it.copy(status = DirectDownloadStatus.PAUSED, speed = "", eta = "", error = "Network connection lost — download paused. Tap resume when you’re back online.") }
                 persistDownloads(force = true)
                 return true
@@ -1598,7 +1671,7 @@ throw IOException("Download failed after $MAX_RETRIES attempts.")
                 segmentFile(index).let { !it.isFile || it.length() <= 0L }
             }
             if (stillMissing > 0 && currentCoroutineContext().isActive) {
-                if (networkFailure.get() != null && downloadJobs[downloadId] != null) {
+                if (networkFailure.get() != null && !isInternetUp() && downloadJobs[downloadId] != null) {
                     updateItem(downloadId) {
                         it.copy(
                             status = DirectDownloadStatus.PAUSED,
@@ -1704,7 +1777,7 @@ throw IOException("Download failed after $MAX_RETRIES attempts.")
             markPausedIfNoReplacement(downloadId)
             return true
         } catch (error: Exception) {
-            if (isNetworkError(error) && downloadJobs[downloadId] != null) {
+            if (isNetworkError(error) && !isInternetUp() && downloadJobs[downloadId] != null) {
                 updateItem(downloadId) { it.copy(status = DirectDownloadStatus.PAUSED, speed = "", eta = "", error = "Network connection lost — download paused. Tap resume when you’re back online.") }
                 persistDownloads(force = true)
                 return true
@@ -2044,7 +2117,7 @@ throw IOException("Download failed after $MAX_RETRIES attempts.")
     private fun requestHls(url: String, headers: Map<String, String>, downloadId: String? = null): HlsResponse {
         val connection = (URL(url).openConnection() as HttpURLConnection).apply {
             connectTimeout = 15_000
-            readTimeout = 30_000
+            readTimeout = 60_000
             instanceFollowRedirects = true
             headers.forEach { (key, value) -> setRequestProperty(key, value) }
         }
@@ -2238,6 +2311,7 @@ throw IOException("Download failed after $MAX_RETRIES attempts.")
                 put("headers", JSONObject().apply { item.headers.forEach { (key, value) -> put(key, value) } })
                 put("error", item.error ?: JSONObject.NULL)
                 put("variantUrl", item.variantUrl ?: JSONObject.NULL)
+                put("pausedByUser", item.pausedByUser)
             })
         }
         context.getSharedPreferences(DOWNLOAD_PREFS, Context.MODE_PRIVATE)
@@ -2259,7 +2333,7 @@ throw IOException("Download failed after $MAX_RETRIES attempts.")
                     val savedStatus = runCatching { DirectDownloadStatus.valueOf(json.optString("status")) }
                         .getOrDefault(DirectDownloadStatus.PAUSED)
                     val status = when (savedStatus) {
-                        DirectDownloadStatus.DOWNLOADING, DirectDownloadStatus.PENDING -> DirectDownloadStatus.PAUSED
+                        DirectDownloadStatus.DOWNLOADING, DirectDownloadStatus.PENDING -> DirectDownloadStatus.PENDING
                         else -> savedStatus
                     }
                     restored[json.getString("id")] = DirectDownloadItem(
@@ -2287,12 +2361,17 @@ throw IOException("Download failed after $MAX_RETRIES attempts.")
                             headersJson.keys().asSequence().associateWith { key -> headersJson.optString(key) }
                         } ?: emptyMap(),
                         variantUrl = json.optString("variantUrl").takeUnless { it.isBlank() || it == "null" },
+                        pausedByUser = json.optBoolean("pausedByUser", false),
                     )
                 }
             }
             _activeDownloads.value = restored
             lastPersistAt = System.currentTimeMillis()
             Log.d(TAG, "Restored ${restored.size} persisted downloads")
+            restored.values.filter { it.status == DirectDownloadStatus.PENDING && !it.pausedByUser }.forEach { item ->
+                Log.e(TAG, "auto-continued id=${item.id} on launch")
+                downloadScope.launch { resumeDownload(item.id) }
+            }
         }.onFailure { error ->
             Log.e(TAG, "Failed to restore persisted downloads", error)
         }
@@ -2300,7 +2379,7 @@ throw IOException("Download failed after $MAX_RETRIES attempts.")
 
     private fun markPausedIfNoReplacement(id: String) {
         if (downloadJobs[id]?.isActive != true) {
-            updateItem(id) { it.copy(status = DirectDownloadStatus.PAUSED, speed = "", eta = "") }
+            updateItem(id) { current -> if (isInternetUp()) current.copy(status = DirectDownloadStatus.FAILED, speed = "", eta = "", error = "Download interrupted: ${current.error ?: "transient connection error"}") else current.copy(status = DirectDownloadStatus.PAUSED, speed = "", eta = "", error = "Network connection lost — download paused. Tap resume when you’re back online.") }
         } else {
             Log.d(TAG, "Ignoring stale cancellation for $id because a replacement job is active")
         }
