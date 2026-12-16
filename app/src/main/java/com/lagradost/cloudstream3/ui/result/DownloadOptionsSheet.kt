@@ -422,67 +422,108 @@ fun DownloadOptionsSheet(
     }
 
     fun buildQualityOptions(sectionLinks: List<ExtractorLink>): List<QualityOption> {
-        return probedQualities.filterKeys { it in sectionLinks }.flatMap { (link, qualities) ->
-            val unknownOnly = qualities.size == 1 && qualities.first().height <= 0
-            val shouldOfferPresets = unknownOnly && getActualLinkType(link) == "HLS"
-            val probedTop = qualities.filter { it.height > 0 }.maxOfOrNull { it.height }
-            val taggedTier = run {
-                val q = link.effectiveQuality()
-                if (q > 0) Qualities.getStringByInt(q) else null
-            }?.takeIf { it.isNotBlank() }
-            val nameTier = parseKdesaQuality(link.name)
-            val measuredTier = qualities.firstOrNull { !it.measuredLabel.isNullOrBlank() }?.measuredLabel
-            val topTier = when {
-                measuredTier != null -> measuredTier
-                probedTop != null -> Qualities.getStringByInt(heightToQualitiesInt(probedTop))
-                nameTier != null -> nameTier
-                else -> taggedTier
-            }
-            if (shouldOfferPresets) {
-                listOf(QualityOption(
-                    "${link.url}|preset-0",
-                    topTier ?: "Original Quality",
-                    0, 0, link, link.url, null,
-                ))
-            } else {
-                val variants = qualities.map { probed ->
-                    QualityOption(
-                        "${link.url}|${probed.selectionKey}", probed.label,
-                        probed.width, probed.height, link, probed.variantUrl, probed.estimatedSizeBytes,
-                    )
-                }
-                if (getActualLinkType(link) == "HLS" && probedTop != null && variants.size > 1) {
-                    variants + QualityOption(
-                        "${link.url}|preset-0",
-                        "Auto (best: ${topTier ?: "available"})",
-                        0, 0, link, link.url, null,
-                    )
-                } else variants
-            }
-        }.ifEmpty {
-            sectionLinks.map { link ->
+        val options = sectionLinks.flatMap { link ->
+            val qualities = probedQualities[link].orEmpty()
+            val isHls = getActualLinkType(link) == "HLS"
+            if (!isHls) {
+                // Direct files are real files, not a shared HLS tier. Keep one
+                // row per URL even when several files have the same height.
                 val parsedDisplay = displayLinkName(link.name)
-                val fallbackQuality = if (parsedDisplay != link.name) parsedDisplay else when {
-                    link.quality >= 2160 -> "2160p"
-                    link.quality >= 1080 -> "1080p"
-                    link.quality >= 720 -> "720p"
-                    link.quality >= 480 -> "480p"
+                val label = if (parsedDisplay != link.name) parsedDisplay else when {
+                    link.effectiveQuality() >= 2160 -> "2160p"
+                    link.effectiveQuality() >= 1080 -> "1080p"
+                    link.effectiveQuality() >= 720 -> "720p"
+                    link.effectiveQuality() >= 480 -> "480p"
                     else -> "Original Quality"
                 }
-                QualityOption("${link.url}|fallback", fallbackQuality, 0, 0, link, link.url, null)
+                val height = link.effectiveQuality().takeIf { it > 0 && it != Qualities.Unknown.value } ?: 0
+                listOf(QualityOption("${link.url}|direct", label, 0, height, link, link.url, null))
+            } else {
+                val measuredTier = qualities.firstOrNull { !it.measuredLabel.isNullOrBlank() }?.measuredLabel
+                val probedTop = qualities.filter { it.height > 0 }.maxOfOrNull { it.height }
+                val nameTier = parseKdesaQuality(link.name)
+                val taggedTier = link.effectiveQuality().takeIf { it > 0 && it != Qualities.Unknown.value }
+                    ?.let { Qualities.getStringByInt(it) }
+                val topTier = measuredTier
+                    ?: probedTop?.let { Qualities.getStringByInt(heightToQualitiesInt(it)) }
+                    ?: nameTier
+                    ?: taggedTier
+
+                // QualityProbe resolves bandwidth-only rows through measured
+                // frames or estimateHeightFromBandwidth. A measuredLabel with
+                // height 0 is promoted here so the sheet exposes a real tier.
+                val resolved = qualities.mapNotNull { probed ->
+                    val resolvedHeight = probed.height.takeIf { it > 0 }
+                        ?: probed.measuredLabel?.let { parseQualityFromLinkName(it)?.let(::getQualityFromName) }
+                            ?.takeIf { it > 0 }
+                    resolvedHeight?.let {
+                        probed.copy(
+                            width = if (probed.width > 0) probed.width else 0,
+                            height = it,
+                            label = probed.measuredLabel ?: probed.label,
+                        )
+                    }
+                }
+                if (resolved.isNotEmpty()) {
+                    val variants = resolved.map { probed ->
+                        QualityOption(
+                            "${link.url}|${probed.selectionKey}", probed.label,
+                            probed.width, probed.height, link, probed.variantUrl, probed.estimatedSizeBytes,
+                        )
+                    }
+                    if (resolved.size > 1) {
+                        variants + QualityOption(
+                            "${link.url}|preset-0",
+                            "Auto (best: ${topTier ?: "Original Quality"})",
+                            0, 0, link, link.url, null,
+                        )
+                    } else variants
+                } else {
+                    // An HLS master with no resolvable height still gets one
+                    // honest, non-blank fallback label. Never expose the old
+                    // bare "Auto (best available)" fallback text.
+                    listOf(QualityOption(
+                        "${link.url}|hls-auto",
+                        "Auto (up to ${topTier ?: "Original Quality"})",
+                        0, 0, link, link.url,
+                        qualities.maxOfOrNull { it.estimatedSizeBytes ?: 0L }?.takeIf { it > 0L },
+                    ))
+                }
             }
         }
-        // One real tier per version-language section. The previous URL-based
-        // distinctBy retained duplicate 1080p rows from sibling masters.
-        .distinctBy { option ->
-            if (option.height > 0) "height:${option.height}" else "id:${option.id}"
-        }
-        .sortedByDescending { it.height }
+        return options
+            .sortedWith(compareByDescending<QualityOption> { it.height }.thenByDescending { it.estimatedSizeBytes ?: 0L })
+            .distinctBy { option ->
+                when {
+                    option.height > 0 && getActualLinkType(option.link) == "HLS" -> "hls-height:${option.height}"
+                    getActualLinkType(option.link) == "HLS" -> "hls-auto"
+                    else -> "direct:${option.id}"
+                }
+            }
+            .ifEmpty {
+                sectionLinks.map { link ->
+                    QualityOption("${link.url}|direct", "Original Quality", 0, 0, link, link.url, null)
+                }
+            }
     }
 
     val sectionOptions = remember(probedQualities, versionSections) {
         versionSections.flatMap { version ->
             version.languages.map { language ->
+                val sectionQualities = language.links.flatMap { probedQualities[it].orEmpty() }
+                val probedHeights = sectionQualities.mapNotNull { quality ->
+                    quality.height.takeIf { it > 0 }
+                        ?: quality.measuredLabel?.let { parseQualityFromLinkName(it)?.let(::getQualityFromName) }
+                }.distinct().sortedDescending()
+                val mode = when {
+                    language.links.any { getActualLinkType(it) == "HLS" } && probedHeights.isNotEmpty() -> "hls-variants"
+                    language.links.any { getActualLinkType(it) == "HLS" } -> "hls-auto"
+                    else -> "direct"
+                }
+                android.util.Log.e(
+                    "QUALITY_UI",
+                    "section=${version.label}|${language.label} links=${language.links.size} probedHeights=$probedHeights mode=$mode",
+                )
                 val options = buildQualityOptions(language.links).map { option ->
                     option.copy(id = "${version.server}|${language.key}|${option.id}")
                 }
