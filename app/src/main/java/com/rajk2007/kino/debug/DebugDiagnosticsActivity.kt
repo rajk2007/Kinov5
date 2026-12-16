@@ -21,10 +21,10 @@ class DebugDiagnosticsActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
-            MaterialTheme(colorScheme = darkColorScheme(background = Color(0xFF2B0707))) {
+            MaterialTheme(colorScheme = darkColorScheme(background = Color(0xFF06051F))) {
                 Surface(
-                    modifier = Modifier.fillMaxSize().background(Color(0xFF2B0707)),
-                    color = Color(0xFF2B0707),
+                    modifier = Modifier.fillMaxSize().background(Color(0xFF06051F)),
+                    color = Color(0xFF06051F),
                 ) {
                     DebugDiagnosticsScreen(onClose = { finish() })
                 }

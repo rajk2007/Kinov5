@@ -102,7 +102,7 @@ import kotlin.math.round
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-private val KinoBackground = Color(0xFF2B0707)
+private val KinoBackground = Color(0xFF06051F)
 private val KinoSurface = Color(0xFF14161C)
 private val KinoRed = Color(0xFFE50914)
 

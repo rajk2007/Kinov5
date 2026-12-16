@@ -9,7 +9,7 @@
     <color name="colorAccent">#E50914</color>
 
     <color name="primaryGrayBackground">#0F0F0F</color>
-    <color name="primaryBlackBackground">#2B0707</color>
+    <color name="primaryBlackBackground">#06051F</color>
     <color name="iconGrayBackground">#0F0F0F</color>
     <color name="boxItemBackground">#0F0F0F</color>
 
@@ -21,17 +21,17 @@
     <color name="transparent">#00000000</color>
 
     <color name="white">#F5F5F5</color>
-    <color name="black">#2B0707</color>
+    <color name="black">#06051F</color>
     <color name="gray_200">#EEEEEE</color>
     <color name="gray_400">#BDBDBD</color>
 
     <color name="whiteText">#F5F5F5</color>
-    <color name="blackText">#2B0707</color>
+    <color name="blackText">#06051F</color>
 
     <color name="progressBackgroundColor">#1AFFFFFF</color>
 
     <color name="dubColorText">#F5F5F5</color>
-    <color name="amoledModeLight">#2B0707</color>
+    <color name="amoledModeLight">#06051F</color>
 
     <color name="dubColorBg">#E50914</color>
     <color name="subColorText">#F5F5F5</color>
@@ -45,16 +45,16 @@
     <color name="video_button_ripple">#32FFFFFF</color>
 
     <color name="black_overlay">#66000000</color>
-    <color name="darkBarTransparent">#C02B0707</color>
-    <color name="skipOpTransparent">#4D2B0707</color>
-    <color name="darkBar">#2B0707</color>
+    <color name="darkBarTransparent">#C006051F</color>
+    <color name="skipOpTransparent">#4D06051F</color>
+    <color name="darkBar">#06051F</color>
     <color name="videoProgress">#E50914</color>
 
     <color name="iconColor">#F5F5F5</color>
 
     <!-- Legacy / Theme Colors - Overridden for KINO -->
     <color name="lightPrimaryGrayBackground">#0F0F0F</color>
-    <color name="lightBitDarkerGrayBackground">#2B0707</color>
+    <color name="lightBitDarkerGrayBackground">#06051F</color>
     <color name="lightGrayBackground">#0F0F0F</color>
     <color name="lightItemBackground">#0F0F0F</color>
     <color name="lightTextColor">#F5F5F5</color>
@@ -62,7 +62,7 @@
     <color name="lightIconColor">#F5F5F5</color>
 
     <color name="DraculaPrimaryGrayBackground">#0F0F0F</color>
-    <color name="DraculaBitDarkerGrayBackground">#2B0707</color>
+    <color name="DraculaBitDarkerGrayBackground">#06051F</color>
     <color name="DraculaGrayBackground">#0F0F0F</color>
     <color name="DraculaItemBackground">#0F0F0F</color>
     <color name="DraculaTextColor">#F5F5F5</color>
@@ -70,7 +70,7 @@
     <color name="DraculaIconColor">#F5F5F5</color>
 
     <color name="LavenderPrimaryGrayBackground">#0F0F0F</color>
-    <color name="LavenderBitDarkerGrayBackground">#2B0707</color>
+    <color name="LavenderBitDarkerGrayBackground">#06051F</color>
     <color name="LavenderGrayBackground">#0F0F0F</color>
     <color name="LavenderItemBackground">#0F0F0F</color>
     <color name="LavenderTextColor">#F5F5F5</color>
@@ -78,7 +78,7 @@
     <color name="LavenderIconColor">#F5F5F5</color>
 
     <color name="SilentBluePrimaryGrayBackground">#0F0F0F</color>
-    <color name="SilentBlueBitDarkerGrayBackground">#2B0707</color>
+    <color name="SilentBlueBitDarkerGrayBackground">#06051F</color>
     <color name="SilentBlueGrayBackground">#0F0F0F</color>
     <color name="SilentBlueItemBackground">#0F0F0F</color>
     <color name="SilentBlueTextColor">#F5F5F5</color>
@@ -111,7 +111,7 @@
     <color name="colorTestWarning">#FF9800</color>
     <color name="playIconBackground">#B3000000</color>
     <color name="kinoRed">#E50914</color>
-    <color name="kinoBlack">#2B0707</color>
+    <color name="kinoBlack">#06051F</color>
     <color name="kinoPurple">#7B2FBE</color>
-    <color name="ic_launcher_background">#2B0707</color>
+    <color name="ic_launcher_background">#06051F</color>
 </resources>
