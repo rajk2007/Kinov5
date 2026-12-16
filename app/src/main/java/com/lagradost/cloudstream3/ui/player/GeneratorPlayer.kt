@@ -1181,7 +1181,7 @@ class GeneratorPlayer : FullScreenPlayer() {
                 subtitles = availableSubtitles,
                 selectedAudio = tracks.currentAudioTrack,
                 selectedSubtitle = subtitleSelection,
-                subtitlesEnabled = subtitleSelection != null,
+                initialSubtitlesEnabled = subtitleSelection != null,
                 initialSubtitles = initialSubtitles,
                 onAudioSelected = { track ->
                     player.setPreferredAudioTrack(track.language, track.id, track.formatIndex)
@@ -1193,11 +1193,14 @@ class GeneratorPlayer : FullScreenPlayer() {
                     setSubtitles(subtitle, true)
                     currentSelectedSubtitles = subtitle
                     subtitleSelection = subtitle
+                    sheet.refreshSubtitleSelection(subtitle)
                 },
                 onSubtitlesToggled = { enabled ->
                     if (!enabled) {
                         subtitleSelection = currentSelectedSubtitles ?: subtitleSelection
                         noSubtitles()
+                        sheet.refreshSubtitleState(false)
+                        true
                     } else {
                         val restored = subtitleSelection
                             ?: getAutoSelectSubtitle(viewModel.state.subtitles, settings = true, downloads = true)
@@ -1207,6 +1210,10 @@ class GeneratorPlayer : FullScreenPlayer() {
                             currentSelectedSubtitles = restored
                             subtitleSelection = restored
                             sheet.refreshSubtitleSelection(restored)
+                            true
+                        } else {
+                            sheet.refreshSubtitleState(false)
+                            false
                         }
                     }
                 },

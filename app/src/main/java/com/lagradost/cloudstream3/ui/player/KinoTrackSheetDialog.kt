@@ -35,7 +35,7 @@ class KinoTrackSheetDialog(
     private val selectedAudio: AudioTrack? = null,
     private val selectedVideo: VideoTrack? = null,
     private val selectedSubtitle: SubtitleData? = null,
-    private val subtitlesEnabled: Boolean = true,
+    private val initialSubtitlesEnabled: Boolean = true,
     private val sources: List<VideoLink> = emptyList(),
     /** V68: grouped, labeled rows from SmartMergeManager; empty when the
      *  merge is OFF — the sheet then renders the plain V67 list. */
@@ -56,7 +56,7 @@ class KinoTrackSheetDialog(
     private val onAudioSelected: (AudioTrack) -> Unit = {},
     private val onVideoSelected: (VideoTrack) -> Unit = {},
     private val onSubtitleSelected: (SubtitleData) -> Unit = {},
-    private val onSubtitlesToggled: (Boolean) -> Unit = {},
+    private val onSubtitlesToggled: (Boolean) -> Boolean = { true },
     private val onSourceSelected: (VideoLink) -> Unit = {},
     private val onSearchOnline: () -> Unit = {},
     private val onSubtitleSettings: () -> Unit = {},
@@ -69,6 +69,8 @@ class KinoTrackSheetDialog(
     private val gray = ContextCompat.getColor(context, R.color.grayTextColor)
     private var currentVideo: VideoTrack? = selectedVideo
     private var currentSubtitle: SubtitleData? = selectedSubtitle
+    private var subtitlesEnabled: Boolean = initialSubtitlesEnabled
+    private var subtitleToggle: Switch? = null
     private val qualityRows = mutableListOf<Pair<VideoTrack, View>>()
     private val subtitleRows = mutableListOf<Pair<SubtitleData, View>>()
     private var lastUserTapAt = 0L
@@ -240,11 +242,11 @@ class KinoTrackSheetDialog(
             isChecked = subtitlesEnabled
             buttonTintList = ColorStateList.valueOf(red)
             setOnCheckedChangeListener { _, checked ->
-                onSubtitlesToggled(checked)
-                binding.sheetContent.alpha = if (checked) 1f else .45f
-                binding.sheetContent.isEnabled = checked
+                if (onSubtitlesToggled(checked)) refreshSubtitleState(checked)
+                else refreshSubtitleState(!checked)
             }
         }
+        subtitleToggle = toggle
         binding.subtitleToggleRow.addView(label)
         binding.subtitleToggleRow.addView(toggle)
         binding.sheetContent.alpha = if (subtitlesEnabled) 1f else .45f
@@ -337,9 +339,24 @@ class KinoTrackSheetDialog(
     }
 
     fun refreshSubtitleSelection(subtitle: SubtitleData?) {
-        if (!isShowing || subtitle == currentSubtitle) return
+        if (!isShowing) return
         currentSubtitle = subtitle
         subtitleRows.forEach { (item, row) -> updateRowSelection(row, item == currentSubtitle) }
+        refreshSubtitleState(subtitle != null)
+    }
+
+    fun refreshSubtitleState(enabled: Boolean) {
+        subtitlesEnabled = enabled
+        subtitleToggle?.let { toggle ->
+            toggle.setOnCheckedChangeListener(null)
+            toggle.isChecked = enabled
+            toggle.setOnCheckedChangeListener { _, checked ->
+                if (onSubtitlesToggled(checked)) refreshSubtitleState(checked)
+                else refreshSubtitleState(!checked)
+            }
+        }
+        binding.sheetContent.alpha = if (enabled) 1f else .45f
+        binding.sheetContent.isEnabled = enabled
     }
 
     /**
