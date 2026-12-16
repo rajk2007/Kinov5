@@ -161,6 +161,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -207,6 +208,34 @@ fun cleanDetailTags(tags: List<String>?): List<String> {
             else -> cleaned
         }
     }.distinct()
+}
+
+fun isoLanguageName(code: String): String = when (code.lowercase()) {
+    "hi" -> "Hindi"
+    "en" -> "English"
+    "te" -> "Telugu"
+    "ta" -> "Tamil"
+    "ml" -> "Malayalam"
+    "kn" -> "Kannada"
+    "bn" -> "Bengali"
+    "mr" -> "Marathi"
+    "gu" -> "Gujarati"
+    "pa" -> "Punjabi"
+    "ur" -> "Urdu"
+    "ar" -> "Arabic"
+    "fr" -> "French"
+    "de" -> "German"
+    "es" -> "Spanish"
+    "ja" -> "Japanese"
+    "ko" -> "Korean"
+    "zh" -> "Chinese"
+    "ru" -> "Russian"
+    "it" -> "Italian"
+    "pt" -> "Portuguese"
+    "tr" -> "Turkish"
+    "th" -> "Thai"
+    "id" -> "Indonesian"
+    else -> code.uppercase()
 }
 
 open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
@@ -1302,6 +1331,11 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
     override fun onBindingCreated(binding: FragmentResultSwipeBinding, savedInstanceState: Bundle?) {
         // Set up sub-binding references
         viewModel = ViewModelProvider(this)[ResultViewModel2::class.java]
+        viewLifecycleOwner.lifecycleScope.launch {
+            viewModel.originalLanguageCode.collect { code ->
+                tmdbOriginalLanguage.value = code?.let(::isoLanguageName)
+            }
+        }
         syncModel = ViewModelProvider(this)[SyncViewModel::class.java]
         updateUIEvent += ::updateUI
 

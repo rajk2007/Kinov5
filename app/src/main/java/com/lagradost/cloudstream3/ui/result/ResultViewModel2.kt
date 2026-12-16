@@ -142,6 +142,7 @@ import com.lagradost.cloudstream3.utils.txt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.coroutineScope
@@ -444,6 +445,7 @@ private fun tmdbMediaTypeFor(type: com.lagradost.cloudstream3.TvType?): String? 
 suspend fun enrichKdesaFromTmdb(
     loadResponse: LoadResponse,
     fillMetaOnly: Boolean = false,
+    onOriginalLanguage: ((String?) -> Unit)? = null,
 ): LoadResponse {
     // V62: no early return — the TMDB poster swap below must run on EVERY
     // load, even when the cast and trailers are already filled.
@@ -464,6 +466,7 @@ suspend fun enrichKdesaFromTmdb(
             id = match.id,
             apiKey = TMDBApi.API_KEY
         )
+        onOriginalLanguage?.invoke(enrichment.original_language)
 
         // V62: TMDB art replaces the provider's posters — HDHub4u's are
         // low quality. Everything downstream reads from this response: the
@@ -694,11 +697,13 @@ data class ExtractedTrailerData(
 )
 
 class ResultViewModel2 : ViewModel() {
+    val originalLanguageCode = MutableStateFlow<String?>(null)
     private var currentResponse: LoadResponse? = null
     fun getCurrentResponse(): LoadResponse? = currentResponse
     var EPISODE_RANGE_SIZE: Int = 20
     fun clear() {
         currentResponse = null
+        originalLanguageCode.value = null
         _page.postValue(null)
     }
 
@@ -3087,7 +3092,9 @@ class ResultViewModel2 : ViewModel() {
                     // it ships its own cast and trailers.
                     val hdhub4uEnrich = if (api.name.contains("hdhub4u", true) || api.name.contains("anipm", true)) {
                         val bounded = withTimeoutOrNull(12_000L) {
-                            runCatching { enrichKdesaFromTmdb(data.value) }.getOrNull()
+                            runCatching {
+                                enrichKdesaFromTmdb(data.value) { code -> originalLanguageCode.value = code }
+                            }.getOrNull()
                         }
                         // V86: when the bounded pass returned NULL (TMDB slow
                         // or dead at that moment), try ONCE more without the
@@ -3097,7 +3104,11 @@ class ResultViewModel2 : ViewModel() {
                         // doesn't show runtime" — the silent null was the
 	                    // reason.)
 	                    bounded ?: runCatching {
-	                        enrichKdesaFromTmdb(data.value, fillMetaOnly = true)
+                        enrichKdesaFromTmdb(
+                            data.value,
+                            fillMetaOnly = true,
+                            onOriginalLanguage = { code -> originalLanguageCode.value = code },
+                        )
 	                    }.getOrNull()
                     } else {
                         null
