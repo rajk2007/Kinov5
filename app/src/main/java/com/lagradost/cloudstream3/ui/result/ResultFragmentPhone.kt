@@ -155,6 +155,7 @@ import android.text.Spanned
 import android.text.style.ForegroundColorSpan
 import android.text.style.StyleSpan
 import android.graphics.Typeface
+import android.os.SystemClock
 import com.lagradost.cloudstream3.utils.txt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -213,6 +214,8 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
 ), PlayerView.Callbacks {
     // Links are expensive to resolve, so keep them across result-fragment recreation.
     private val prefetchingDownloadLinks = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private var downloadSheetDialog: BottomSheetDialog? = null
+    private var lastDownloadSheetClickAt = 0L
 
     companion object {
         private val persistentDownloadLinks =
@@ -377,6 +380,10 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
         ep: ResultEpisode,
         downloadEpisodes: List<ResultEpisode> = listOf(ep),
     ) {
+        if (downloadSheetDialog?.isShowing == true) return
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastDownloadSheetClickAt < 400L) return
+        lastDownloadSheetClickAt = now
         val activityContext = activity ?: return
         val pageUrl = arguments?.getString("url") ?: run {
             Toast.makeText(activityContext, "Missing url", Toast.LENGTH_SHORT).show()
@@ -515,6 +522,10 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
         // Render the selector once. Cached links are immediately usable; otherwise the same
         // selector shape is visible while links are resolved in the background.
         dialog.setContentView(composeView)
+        downloadSheetDialog = dialog
+        dialog.setOnDismissListener {
+            if (downloadSheetDialog === dialog) downloadSheetDialog = null
+        }
         dialog.show()
 
         lifecycleScope.launch(Dispatchers.IO) {
