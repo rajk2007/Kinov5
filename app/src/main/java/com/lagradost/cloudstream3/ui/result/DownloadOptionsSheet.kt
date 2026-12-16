@@ -514,7 +514,24 @@ fun DownloadOptionsSheet(
             .values.map { candidates ->
                 candidates.maxWithOrNull(compareBy<QualityOption> { it.height }.thenBy { it.estimatedSizeBytes ?: 0L })!!
             }.toMutableList()
-        if (hlsLinks.isNotEmpty()) {
+        val failedHlsRows = if (hlsLinks.isNotEmpty() && resolved.isEmpty() && hlsLinks.all { it in probedQualities }) {
+            hlsLinks.map { link ->
+                val parsed = parseKdesaQuality(link.name) ?: parseQualityFromLinkName(link.name)
+                val bucket = parsed?.let(::getQualityFromName)?.let(::qualityBucket) ?: 0
+                QualityOption(
+                    "${link.url}|hls-fallback",
+                    if (bucket > 0) qualityLabel(bucket) else "Original Quality",
+                    0,
+                    bucket,
+                    link,
+                    link.url,
+                    probedQualities[link].orEmpty().maxOfOrNull { it.estimatedSizeBytes ?: 0L }?.takeIf { it > 0L },
+                )
+            }
+        } else {
+            emptyList()
+        }
+        if (hlsLinks.isNotEmpty() && failedHlsRows.isEmpty()) {
             val top = hlsByTier.maxOfOrNull { heightToQualitiesInt(it.height) }
                 ?: hlsLinks.flatMap { probedQualities[it].orEmpty() }.mapNotNull {
                     it.measuredLabel?.let { label -> parseQualityFromLinkName(label)?.let(::getQualityFromName) }
@@ -526,7 +543,7 @@ fun DownloadOptionsSheet(
                 hlsLinks.flatMap { probedQualities[it].orEmpty() }.maxOfOrNull { it.estimatedSizeBytes ?: 0L }?.takeIf { it > 0L },
             )
         }
-        return (directByTier + hlsByTier)
+        return (directByTier + if (failedHlsRows.isNotEmpty()) failedHlsRows else hlsByTier)
             .sortedWith(compareByDescending<QualityOption> { it.height }.thenByDescending { it.estimatedSizeBytes ?: 0L })
             .distinctBy { if (it.height > 0) "tier:${heightToQualitiesInt(it.height)}" else it.id.substringBefore('|') + "|auto" }
             .ifEmpty { sectionLinks.map { link -> QualityOption("${link.url}|direct", "Original Quality", 0, 0, link, link.url, null) } }
