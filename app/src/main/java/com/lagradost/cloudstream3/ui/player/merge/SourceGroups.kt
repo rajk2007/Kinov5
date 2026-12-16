@@ -1,6 +1,8 @@
 package com.lagradost.cloudstream3.ui.player.merge
 
 import android.util.Log
+import com.lagradost.cloudstream3.CloudStreamApp.Companion.getKey
+import com.lagradost.cloudstream3.CloudStreamApp.Companion.setKey
 import com.lagradost.cloudstream3.ui.player.VideoLink
 
 /**
@@ -65,21 +67,52 @@ object SourceGroups {
     private val deadServers = listOf("10gbps", "10 gbps")
 
     /** Display names: V1 = PlayDrive, V2 = HDStream4u, then V3, V4… in
-     *  first-seen order. Stable for the whole app session. */
+     *  first-seen order. Stable across app sessions. */
+    private const val SOURCE_NAMES_KEY = "kino_source_names"
     private val displayNames = HashMap<String, String>()
     private val fixedNames = linkedMapOf(
         "playdrive" to "Kino V1",
         "hdstream4u" to "Kino V2",
     )
+    private val persistedNames: MutableMap<String, String> by lazy {
+        getKey<String>(SOURCE_NAMES_KEY).orEmpty()
+            .lineSequence()
+            .mapNotNull { line ->
+                val separator = line.indexOf('\t')
+                if (separator <= 0 || separator == line.lastIndex) return@mapNotNull null
+                line.substring(0, separator) to line.substring(separator + 1)
+            }
+            .toMap()
+            .toMutableMap()
+    }
+
+    private fun persistNames() {
+        setKey(
+            SOURCE_NAMES_KEY,
+            persistedNames.entries.joinToString("\n") { (server, name) ->
+                "${server.replace('\t', ' ')}\t${name.replace('\t', ' ')}"
+            },
+        )
+    }
 
     /** "PlayDrive" -> "Kino V1"; "instant" -> "Kino V3" (first seen). */
     @Synchronized
     fun displayName(server: String): String {
         val lower = server.lowercase().trim()
         fixedNames[lower]?.let { return it }
-        return displayNames.getOrPut(lower) {
-            "Kino V${fixedNames.size + displayNames.size + 1}"
+        displayNames[lower]?.let { return it }
+        persistedNames[lower]?.let {
+            displayNames[lower] = it
+            return it
         }
+        val nextNumber = (fixedNames.values + persistedNames.values)
+            .mapNotNull { Regex("""Kino V(\d+)""").find(it)?.groupValues?.getOrNull(1)?.toIntOrNull() }
+            .maxOrNull()?.plus(1) ?: 1
+        val assigned = "Kino V$nextNumber"
+        persistedNames[lower] = assigned
+        displayNames[lower] = assigned
+        persistNames()
+        return assigned
     }
 
     /**
