@@ -174,6 +174,9 @@ data class TMDBResponse(val results: List<MovieResult>)
 /** V39: only the fields the details enrichment needs (Gson ignores the rest). */
 data class TmdbEnrichResponse(
     val original_language: String? = null,
+    val release_date: String? = null,
+    val first_air_date: String? = null,
+    val vote_average: Double? = null,
     val credits: TmdbEnrichCredits? = null,
     val videos: TmdbEnrichVideos? = null,
     // V62.1: the /3/{type}/{id} details object carries the art at the top

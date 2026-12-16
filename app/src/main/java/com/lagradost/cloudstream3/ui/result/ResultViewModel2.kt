@@ -538,6 +538,14 @@ suspend fun enrichKdesaFromTmdb(
             }
         }
 
+        if (loadResponse.year == null) {
+            loadResponse.year = (enrichment.release_date ?: enrichment.first_air_date)
+                ?.take(4)?.toIntOrNull()
+        }
+        if (loadResponse.score == null) {
+            enrichment.vote_average?.let { loadResponse.score = Score.from(it, 10) }
+        }
+
         // V84: the age rating — "HD 16+" / "HD 18+" / "HD 12+" (Raj: "add
         // HD 16+ or HD 18+ or HD 12+ whatever the movie would be"). TMDB's
         // release_dates carries the certification; IN is preferred, then
