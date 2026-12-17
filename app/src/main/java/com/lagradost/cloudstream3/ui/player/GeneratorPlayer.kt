@@ -178,6 +178,8 @@ class GeneratorPlayer : FullScreenPlayer() {
     /** V68: the source-group key of the link being played (see SourceGroups). */
     private var currentSelectedGroupKey: String? = null
     private var currentSelectedSubtitles: SubtitleData? = null
+    /** User intent captured while embedded/online subtitle tracks are still loading. */
+    private var pendingSubtitleToggle: Boolean? = null
     private val currentMeta: Any? get() = viewModel.state.generatorState?.meta
 
     private fun filterKdesaSourceLinks(
@@ -1197,6 +1199,7 @@ class GeneratorPlayer : FullScreenPlayer() {
                 },
                 onSubtitlesToggled = { enabled ->
                     if (!enabled) {
+                        pendingSubtitleToggle = null
                         subtitleSelection = currentSelectedSubtitles ?: subtitleSelection
                         noSubtitles()
                         sheet.refreshSubtitleState(false)
@@ -1204,14 +1207,17 @@ class GeneratorPlayer : FullScreenPlayer() {
                     } else {
                         val restored = subtitleSelection
                             ?: getAutoSelectSubtitle(viewModel.state.subtitles, settings = true, downloads = true)
-                            ?: availableSubtitles.firstOrNull()
+                            ?: viewModel.state.subtitles.firstOrNull()
                         if (restored != null) {
+                            pendingSubtitleToggle = null
                             setSubtitles(restored, true)
                             currentSelectedSubtitles = restored
                             subtitleSelection = restored
                             sheet.refreshSubtitleSelection(restored)
                             true
                         } else {
+                            pendingSubtitleToggle = true
+                            sheet.setSubtitleToggleLoading(true)
                             sheet.refreshSubtitleState(false)
                             false
                         }
@@ -2128,7 +2134,21 @@ class GeneratorPlayer : FullScreenPlayer() {
             if (instance != viewModel.state.instance) return@observe // Outdated observe
             player.setActiveSubtitles(subtitles)
             Log.i(TAG, "Subtitle list updated count=${subtitles.size} downloaded=${subtitles.count { it.origin == SubtitleOrigin.DOWNLOADED_FILE }}")
-            autoSelectSubtitles()
+            val pendingEnable = pendingSubtitleToggle == true
+            if (pendingEnable && subtitles.isNotEmpty()) {
+                val restored = getAutoSelectSubtitle(subtitles, settings = true, downloads = true)
+                    ?: subtitles.firstOrNull()
+                if (restored != null) {
+                    pendingSubtitleToggle = null
+                    setSubtitles(restored, true)
+                    currentSelectedSubtitles = restored
+                    (selectSourceDialog as? KinoTrackSheetDialog)?.refreshSubtitleSelection(restored)
+                    (selectSourceDialog as? KinoTrackSheetDialog)?.setSubtitleToggleLoading(false)
+                    Log.i(TAG, "Applied queued subtitle enable=${restored.name}")
+                }
+            } else if (!pendingEnable) {
+                autoSelectSubtitles()
+            }
         }
         observe(viewModel.loadingLinks) { (loading, instance) ->
             if (instance != viewModel.state.instance) return@observe // Outdated observe

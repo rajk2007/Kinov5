@@ -359,6 +359,14 @@ class KinoTrackSheetDialog(
         binding.sheetContent.isEnabled = enabled
     }
 
+    fun setSubtitleToggleLoading(loading: Boolean) {
+        subtitleToggle?.let { toggle ->
+            toggle.isEnabled = !loading
+            toggle.contentDescription = if (loading) "Loading subtitles" else "Subtitles"
+            toggle.alpha = if (loading) 0.6f else 1f
+        }
+    }
+
     /**
      * V68: swap the source rows in the OPEN sheet — the late probe or
      * player-track results correct the labels without reopening or
