@@ -240,6 +240,14 @@ fun parseQualityFromLinkName(name: String): String? {
     return if (match.equals("4k", true)) "4K" else match.lowercase()
 }
 
+fun parseQualityHeight(name: String): Int? {
+    parseQualityFromLinkName(name)?.let { quality ->
+        return if (quality.equals("4K", true)) 2160 else quality.removeSuffix("p").toIntOrNull()
+    }
+    return Regex("\\b\\d{3,5}x(\\d{3,5})\\b", RegexOption.IGNORE_CASE)
+        .find(name)?.groupValues?.getOrNull(1)?.toIntOrNull()
+}
+
 fun parseLanguageFromLinkName(name: String): String? {
     parseKdesaLanguage(name)?.let { return it }
     val afterDot = Regex("""[•·]\s*(?:MB\s+)?([A-Za-z][\w\s-]{1,20})""", RegexOption.IGNORE_CASE)
@@ -392,7 +400,7 @@ fun DownloadOptionsSheet(
         }
         return parseAllLanguagesFromLinkName(name, originalLanguage).ifEmpty { listOf(languageKey(originalLanguage)) }
     }
-    val languages = remember(normalized, originalLanguage, multiAudioLanguages) {
+    val rawLanguages = remember(normalized, originalLanguage, multiAudioLanguages) {
         val counts = linkedMapOf<String, MutableList<ExtractorLink>>()
         normalized.forEach { link -> link.languageSet(originalLanguage).forEach { label -> counts.getOrPut(label) { mutableListOf() }.add(link) } }
         val dropped = mutableSetOf<String>()
@@ -400,11 +408,7 @@ fun DownloadOptionsSheet(
             val key = label.lowercase()
             if (!dropped.add(key)) android.util.Log.e("QUALITY_UI", "lang dedup dropped=$label")
             label to ls.distinctBy { it.url }
-        }.entries.toList().distinctBy { it.key.lowercase() }.sortedBy { it.key.lowercase() }
-    }
-    LaunchedEffect(languages) {
-        android.util.Log.e("QUALITY_UI", "languages=[${languages.joinToString(", ") { (label, ls) -> "$label×${ls.distinctBy { link -> SourceGroups.serverToken(link.name, link.url) }.size}" }}]")
-        if (languages.size == 1 && chosenLanguage == null) { chosenLanguage = languages.first().key; sheetStep = 2 }
+        }.entries.toList().distinctBy { it.key.lowercase() }
     }
     var probedQualities by remember { mutableStateOf<Map<ExtractorLink, List<ProbedQuality>>>(emptyMap()) }
     LaunchedEffect(Unit) {
@@ -416,14 +420,24 @@ fun DownloadOptionsSheet(
     fun chooseBest(options: List<QualityOption>) = options.withIndex().sortedWith(compareByDescending<IndexedValue<QualityOption>> { it.value.estimatedSizeBytes ?: 0L }.thenBy { SourceGroups.serverTier(SourceGroups.serverToken(it.value.link.name, it.value.link.url)) }.thenBy { it.index }).first().value
     fun buildQualityOptions(sectionLinks: List<ExtractorLink>): List<QualityOption> {
         val direct = sectionLinks.filter { getActualLinkType(it) != "HLS" }.map { link ->
-            val parsed = parseKdesaQuality(link.name) ?: parseQualityFromLinkName(link.name); val height = (parsed?.let(::getQualityFromName) ?: link.effectiveQuality()).takeIf { it > 0 && it != Qualities.Unknown.value } ?: 0; val bucket = qualityBucket(height)
+            val height = (parseQualityHeight(link.name) ?: link.effectiveQuality()).takeIf { it > 0 && it != Qualities.Unknown.value } ?: 0; val bucket = qualityBucket(height)
             QualityOption("${link.url}|direct:$bucket", if (bucket > 0) qualityLabel(bucket) else "Original Quality", 0, height, link, link.url, null)
         }.groupBy { if (it.height > 0) heightToQualitiesInt(it.height) else 0 }.values.map(::chooseBest)
         val hls = sectionLinks.filter { getActualLinkType(it) == "HLS" }
-        val resolved = hls.flatMap { link -> probedQualities[link].orEmpty().mapNotNull { p -> val h = p.height.takeIf { it > 0 } ?: p.measuredLabel?.let { parseQualityFromLinkName(it)?.let(::getQualityFromName) }; h?.let { q -> val b=qualityBucket(q,p.width); QualityOption("${link.url}|${p.selectionKey}", if (p.width > 0 && b != heightToQualitiesInt(q)) "${p.width}×$q (${qualityLabel(b)})" else qualityLabel(b), 0, b, link, p.variantUrl, p.estimatedSizeBytes) } } }
+        val resolved = hls.flatMap { link -> probedQualities[link].orEmpty().mapNotNull { p -> val h = p.height.takeIf { it > 0 } ?: p.measuredLabel?.let(::parseQualityHeight); h?.let { q -> val b=qualityBucket(q,p.width); QualityOption("${link.url}|${p.selectionKey}", if (p.width > 0 && b != heightToQualitiesInt(q)) "${p.width}×$q (${qualityLabel(b)})" else qualityLabel(b), 0, b, link, p.variantUrl, p.estimatedSizeBytes) } } }
         val byTier = resolved.groupBy { heightToQualitiesInt(it.height) }.values.map(::chooseBest).toMutableList()
         if (hls.isNotEmpty() && byTier.isNotEmpty()) byTier += QualityOption("${hls.first().url}|auto", "Auto (best: ${qualityLabel(byTier.maxOf { it.height })})", 0, 0, hls.first(), hls.first().url, byTier.maxOfOrNull { it.estimatedSizeBytes ?: 0L })
         return (direct + byTier).sortedByDescending { it.height }.distinctBy { if (it.height > 0) "tier:${heightToQualitiesInt(it.height)}" else it.label }.ifEmpty { sectionLinks.map { QualityOption("${it.url}|direct", "Original Quality", 0, 0, it, it.url, null) } }
+    }
+    val languages = remember(rawLanguages, probedQualities) {
+        val passing = rawLanguages.filter { (_, sectionLinks) ->
+            val heights = buildQualityOptions(sectionLinks).map { it.height }
+            heights.any { it >= 720 } && heights.any { it >= 1080 }
+        }
+        // A failed or incomplete probe must never make the sheet unusable.
+        (passing.ifEmpty { rawLanguages }).also { selected ->
+            android.util.Log.e("QUALITY_UI", "languages=[${selected.joinToString(", ") { (label, ls) -> "$label×${ls.distinctBy { link -> SourceGroups.serverToken(link.name, link.url) }.size}" }}]")
+        }
     }
     val candidateLinks = normalized.filter { link -> chosenLanguage?.let { selected -> link.languageSet(originalLanguage).any { it.equals(selected, true) } } == true }
     val qualityOptions = remember(candidateLinks, probedQualities) { buildQualityOptions(candidateLinks).map { it.copy(id = "${it.link.url}|${it.label}") } }
