@@ -12,12 +12,14 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import android.view.GestureDetector
 import android.view.KeyEvent
 import android.view.LayoutInflater
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewConfiguration
 import android.view.WindowInsets
 import android.view.animation.AlphaAnimation
 import android.view.animation.Animation
@@ -70,12 +72,6 @@ class PlayerGestureHelper(private val playerView: PlayerView) {
         const val VERTICAL_MULTIPLIER = 2.0f
         const val HORIZONTAL_MULTIPLIER = 2.0f
 
-        /** Double-tap constants */
-        /** Maximum finger-hold time (ms) for a tap to qualify as a double-tap seek. */
-        const val DOUBLE_TAP_MAXIMUM_HOLD_TIME = 200L
-        /** Time window (ms) between taps to count as a double-tap.
-         *  Also determines how long a single-tap is delayed before firing. */
-        const val DOUBLE_TAP_MINIMUM_TIME_BETWEEN = 200L
         /** Fraction of view width on each side that counts as "left" / "right" seek zone. */
         const val DOUBLE_TAP_PAUSE_PERCENTAGE = 0.15
 
@@ -182,14 +178,46 @@ class PlayerGestureHelper(private val playerView: PlayerView) {
     /** Seek distance (ms) for each double-tap seek. Read from prefs in [initialize]. */
     var fastForwardTime: Long = 10_000L
 
-    /** Monotonically-incremented token; cancels any pending single-tap runnable when a double-tap arrives. */
-    private var doubleTapToken = 0
+    /** Consecutive double-tap seek state, used only for the on-screen accumulated indicator. */
+    private var accumulatedDoubleTapSeek = 0L
+    private var accumulatedDoubleTapDirection: Boolean? = null
+    private val resetAccumulatedDoubleTap = Runnable {
+        accumulatedDoubleTapSeek = 0L
+        accumulatedDoubleTapDirection = null
+    }
 
-    /** Number of consecutive taps in the current double-tap window. */
-    private var tapCount = 0
+    private val doubleTapGestureDetector = GestureDetector(context,
+        object : GestureDetector.SimpleOnGestureListener() {
+            override fun onDown(event: MotionEvent): Boolean = true
 
-    /** System time of the most-recent touch end.  Updated by callers at the end of every ACTION_UP. */
-    var lastTouchEndTime: Long = 0L
+            override fun onSingleTapConfirmed(event: MotionEvent): Boolean {
+                playerView.callbacks?.onSingleTap()
+                return true
+            }
+
+            override fun onDoubleTap(event: MotionEvent): Boolean {
+                if (isLocked) return true
+
+                val width = playerView.playerHolder?.width ?: 0
+                val center = width / 2f
+                val side = if (doubleTapPauseEnabled) {
+                    when {
+                        event.x < center - (DOUBLE_TAP_PAUSE_PERCENTAGE * width) -> -1
+                        event.x > center + (DOUBLE_TAP_PAUSE_PERCENTAGE * width) -> 1
+                        else -> 0
+                    }
+                } else if (event.x < center) -1 else 1
+
+                when {
+                    side < 0 && doubleTapEnabled -> performDoubleTapSeek(false)
+                    side > 0 && doubleTapEnabled -> performDoubleTapSeek(true)
+                    side == 0 && doubleTapPauseEnabled ->
+                        playerView.player.handleEvent(CSPlayerEvent.PlayPauseToggle, PlayerEventSource.UI)
+                }
+                return true
+            }
+        }
+    )
 
     /** Zoom state */
 
@@ -257,6 +285,8 @@ class PlayerGestureHelper(private val playerView: PlayerView) {
         loudnessEnhancer?.release()
         loudnessEnhancer = null
         holdHandler.removeCallbacksAndMessages(null)
+        playerView.playerHolder?.removeCallbacks(resetAccumulatedDoubleTap)
+        resetAccumulatedDoubleTap.run()
         clearZoomState()
         releaseOverlayLayoutListener()
     }
@@ -879,7 +909,7 @@ class PlayerGestureHelper(private val playerView: PlayerView) {
     }
 
     /** Plays the rewind animation and seeks back by [fastForwardTime]. */
-    fun rewind() {
+    fun rewind(seekAmount: Long = fastForwardTime) {
         try {
             val rewHolder = playerView.playerRewHolder ?: return
             val rew = playerView.playerRew
@@ -914,13 +944,13 @@ class PlayerGestureHelper(private val playerView: PlayerView) {
                 }
             })
             rewText?.startAnimation(goLeft)
-            rewText?.text = context.getString(R.string.rew_text_format).format(fastForwardTime / 1000)
-            playerView.player.seekTime(-fastForwardTime)
+            rewText?.text = context.getString(R.string.rew_text_format).format(seekAmount / 1000)
+            playerView.player.seekTime(-seekAmount)
         } catch (e: Exception) { logError(e) }
     }
 
     /** Plays the fast-forward animation and seeks forward by [fastForwardTime]. */
-    fun fastForward() {
+    fun fastForward(seekAmount: Long = fastForwardTime) {
         try {
             val ffwdHolder = playerView.playerFfwdHolder ?: return
             val ffwd = playerView.playerFfwd
@@ -953,64 +983,28 @@ class PlayerGestureHelper(private val playerView: PlayerView) {
                 }
             })
             ffwdText?.startAnimation(goRight)
-            ffwdText?.text = context.getString(R.string.ffw_text_format).format(fastForwardTime / 1000)
-            playerView.player.seekTime(fastForwardTime)
+            ffwdText?.text = context.getString(R.string.ffw_text_format).format(seekAmount / 1000)
+            playerView.player.seekTime(seekAmount)
         } catch (e: Exception) { logError(e) }
     }
 
-    /** Double-tap detection */
-
-    /**
-     * Call when a valid tap is detected (short hold, minimal movement, valid touch area).
-     * Routes to double-tap seeking/pausing or schedules a delayed single-tap callback.
-     *
-     * Updates [lastTouchEndTime] when a confirmed tap (single or double) is recorded.
-     *
-     * @param x           X coordinate of the tap in the view's coordinate space.
-     * @param viewWidth   Width of the view (used to compute left/center/right zones).
-     * @param isLocked    Whether player controls are locked (suppresses double-tap seek).
-     * @param onSingleTap Invoked when it is determined to be a single tap; may be deferred.
-     * @return true if a double-tap action was performed.
-     */
-    fun onTapDetected(x: Float, viewWidth: Int, isLocked: Boolean, onSingleTap: () -> Unit): Boolean {
-        val anyDoubleTap = doubleTapEnabled || doubleTapPauseEnabled
-        if (!anyDoubleTap) {
-            onSingleTap()
-            return false
+    /** Platform tap detection uses the device double-tap timeout and touch slop. */
+    private fun performDoubleTapSeek(forward: Boolean) {
+        if (accumulatedDoubleTapDirection != forward) {
+            accumulatedDoubleTapSeek = 0L
+            accumulatedDoubleTapDirection = forward
         }
+        accumulatedDoubleTapSeek += fastForwardTime
+        playerHolderPostDelayedReset()
+        if (forward) fastForward(accumulatedDoubleTapSeek) else rewind(accumulatedDoubleTapSeek)
+    }
 
-        val timeSinceLast = System.currentTimeMillis() - lastTouchEndTime
-        return if (!isLocked && timeSinceLast < DOUBLE_TAP_MINIMUM_TIME_BETWEEN) {
-            /** Double-tap */
-            tapCount++
-            doubleTapToken++ // cancel any pending single-tap runnable
-            if (doubleTapPauseEnabled) {
-                when {
-                    x < viewWidth / 2f - (DOUBLE_TAP_PAUSE_PERCENTAGE * viewWidth) -> {
-                        if (doubleTapEnabled) rewind()
-                    }
-                    x > viewWidth / 2f + (DOUBLE_TAP_PAUSE_PERCENTAGE * viewWidth) -> {
-                        if (doubleTapEnabled) fastForward()
-                    }
-                    else -> {
-                        playerView.player.handleEvent(CSPlayerEvent.PlayPauseToggle, PlayerEventSource.UI)
-                    }
-                }
-            } else if (doubleTapEnabled) {
-                if (x < viewWidth / 2f) rewind() else fastForward()
-            }
-            true
-        } else {
-            /** Single tap (first tap, or too slow for double-tap) */
-            tapCount = 0
-            val token = ++doubleTapToken
-            playerView.playerHolder?.postDelayed({
-                if (token == doubleTapToken) {
-                    onSingleTap()
-                }
-            }, DOUBLE_TAP_MINIMUM_TIME_BETWEEN)
-            false
-        }
+    private fun playerHolderPostDelayedReset() {
+        playerView.playerHolder?.removeCallbacks(resetAccumulatedDoubleTap)
+        playerView.playerHolder?.postDelayed(
+            resetAccumulatedDoubleTap,
+            ViewConfiguration.getDoubleTapTimeout().toLong()
+        )
     }
 
     /** Seek time helpers */
@@ -1089,6 +1083,7 @@ class PlayerGestureHelper(private val playerView: PlayerView) {
             MotionEvent.ACTION_DOWN -> {
                 isCurrentTouchValid = isValidTouch(event.rawX, event.rawY)
                 if (isCurrentTouchValid) {
+                    doubleTapGestureDetector.onTouchEvent(event)
                     playerView.callbacks?.onTouchDown()
                     hasTriggeredSpeedUp = false
                     if (speedupEnabled && playerView.player.getIsPlaying() && !isLocked) {
@@ -1111,6 +1106,7 @@ class PlayerGestureHelper(private val playerView: PlayerView) {
             MotionEvent.ACTION_MOVE -> {
                 if (hasTriggeredSpeedUp) return true
                 if (!isCurrentTouchValid) return true
+                doubleTapGestureDetector.onTouchEvent(event)
 
                 if (currentTouchAction == null && startTouch != null) {
                     val diffFromStart = startTouch - currentTouch
@@ -1173,6 +1169,7 @@ class PlayerGestureHelper(private val playerView: PlayerView) {
                 }
 
                 if (isCurrentTouchValid) {
+                    doubleTapGestureDetector.onTouchEvent(event)
                     // Horizontal seek on release
                     if (swipeHorizontalEnabled && currentTouchAction == TouchAction.Time && !isLocked) {
                         val startTime = currentTouchStartPlayerTime
@@ -1184,18 +1181,6 @@ class PlayerGestureHelper(private val playerView: PlayerView) {
                             }
                         }
                     }
-                    // Tap detection: only fire if the finger was held briefly (not a long-press).
-                    val holdTime = currentTouchStartTime?.let { System.currentTimeMillis() - it }
-                    if (currentTouchAction == null && currentLastTouchAction == null
-                        && !hasTriggeredSpeedUp
-                        && (holdTime == null || holdTime < DOUBLE_TAP_MAXIMUM_HOLD_TIME)) {
-                        onTapDetected(
-                            x = currentTouch.x,
-                            viewWidth = view.width,
-                            isLocked = isLocked,
-                            onSingleTap = { playerView.callbacks?.onSingleTap() }
-                        )
-                    }
                 }
 
                 playerView.callbacks?.onSeekPreviewText(null)
@@ -1203,7 +1188,6 @@ class PlayerGestureHelper(private val playerView: PlayerView) {
                 playerView.callbacks?.onGestureEnd(hadSwipe, uiShowingBeforeGesture)
 
                 // Reset touch
-                lastTouchEndTime = System.currentTimeMillis()
                 isCurrentTouchValid = false
                 currentTouchStart = null
                 currentLastTouchAction = currentTouchAction
