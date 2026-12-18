@@ -468,14 +468,22 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
                         onDismiss = { dialog.dismiss() },
                     )
                 } else {
-                    DownloadOptionsSheet(
-                        links = links,
-                        title = loadedResponse.name,
-                        apiName = apiName,
-                        isMovie = loadedResponse is MovieLoadResponse,
-                        originalLanguage = tmdbOriginalLanguage.value,
-                        downloadedHeights = currentDownloadedHeights,
-                        onDownload = { selectedLink, selectedHeight, estimatedSizeBytes ->
+                        DownloadOptionsSheet(
+                            links = links,
+                            title = loadedResponse.name,
+                            apiName = apiName,
+                            isMovie = loadedResponse is MovieLoadResponse,
+                            originalLanguage = tmdbOriginalLanguage.value,
+                            downloadedHeights = currentDownloadedHeights,
+                            posterUrl = loadedResponse.posterUrl,
+                            metaYear = loadedResponse.year?.toString(),
+                            metaGenres = loadedResponse.tags.orEmpty(),
+                            metaRating = loadedResponse.score?.toStringNull(0.1, 10, 1, false, '.')?.toString(),
+                            metaAgeCert = loadedResponse.contentRating,
+                            metaRuntimeText = loadedResponse.duration?.let { "${it / 60}h ${it % 60}m" },
+                            metaSynopsis = loadedResponse.plot,
+                            selectedCount = downloadEpisodes.size,
+                            onDownload = { selectedLink, selectedHeight, estimatedSizeBytes ->
                             dialog.dismiss()
                             lifecycleScope.launch(Dispatchers.IO) {
                                 try {
