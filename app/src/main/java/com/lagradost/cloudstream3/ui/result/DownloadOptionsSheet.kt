@@ -152,7 +152,21 @@ fun DownloadOptionsSheet(
         return parseAllLanguagesFromLinkName(name, originalLanguage).ifEmpty { listOf(languageKey(originalLanguage)) }
     }
     val languageMap = remember(normalized, multiAudioLanguages) { linkedMapOf<String, MutableList<ExtractorLink>>().apply { normalized.forEach { link -> android.util.Log.d("QUALITY_UI", "${link.source} | ${link.name} | ${link.url} | ${link.languageSet()} | ${multiAudioLanguages[link]}"); link.languageSet().forEach { getOrPut(it) { mutableListOf() } += link } } }.mapValues { it.value.distinctBy { link -> link.url } } }
-    val languages = languageMap.keys.toList(); var selectedLanguage by remember(languages, originalLanguage) { mutableStateOf(languages.firstOrNull { it.equals("English", true) } ?: languages.firstOrNull { it.equals(originalLanguage, true) } ?: languages.firstOrNull()) }
+    fun realHeights(link: ExtractorLink): List<Int> {
+        val probed = probedQualities[link].orEmpty().mapNotNull { quality -> quality.height.takeIf { it > 0 } ?: quality.measuredLabel?.let(::parseQualityHeight) }
+        val named = parseQualityHeight(link.name)?.let(::listOf).orEmpty()
+        val auto = if (link.name.contains("auto", true)) listOf(1080) else emptyList()
+        return (probed + named + auto + listOfNotNull(link.effectiveQuality().takeIf { it > 0 && it != Qualities.Unknown.value })).distinct()
+    }
+    val languages = remember(languageMap, probedQualities) {
+        val passing = languageMap.filterValues { candidates ->
+            val heights = candidates.flatMap(::realHeights)
+            heights.any { it >= 720 } && heights.any { it >= 1080 }
+        }
+        (passing.ifEmpty { languageMap }).keys.toList().also { android.util.Log.d("QUALITY_UI", "filteredLanguages=$it") }
+    }
+    var selectedLanguage by remember(languages, originalLanguage) { mutableStateOf(languages.firstOrNull { it.equals("English", true) } ?: languages.firstOrNull { it.equals(originalLanguage, true) } ?: languages.firstOrNull()) }
+    LaunchedEffect(languages, originalLanguage) { if (selectedLanguage !in languages) selectedLanguage = languages.firstOrNull { it.equals("English", true) } ?: languages.firstOrNull { it.equals(originalLanguage, true) } ?: languages.firstOrNull() }
     fun bucketHeight(label: String) = label.removeSuffix("p").toIntOrNull() ?: 0
     fun qualityOptionsFor(language: String?): List<QualityOption> {
         val candidates = languageMap[language].orEmpty(); val grouped = candidates.flatMap { link -> val direct = getActualLinkType(link) != "HLS"; if (direct) listOf(QualityOption("${link.url}|${canonicalQualityTier(link.name)}", canonicalQualityTier(link.name), bucketHeight(canonicalQualityTier(link.name)), link, link.url)) else probedQualities[link].orEmpty().mapNotNull { p -> val h = p.height.takeIf { it > 0 } ?: p.measuredLabel?.let(::parseQualityHeight) ?: return@mapNotNull null; QualityOption("${link.url}|${p.selectionKey}", canonicalQualityTier("${p.width}x$h"), bucketHeight(canonicalQualityTier("${p.width}x$h")), link, p.variantUrl, p.estimatedSizeBytes) } }.groupBy { it.label }.values.map { options -> options.sortedWith(compareByDescending<QualityOption> { it.estimatedSizeBytes ?: 0L }.thenBy { SourceGroups.serverTier(SourceGroups.serverToken(it.link.name, it.link.url)) }).first() }.sortedByDescending { if (it.label == "Auto") -1 else it.height }
