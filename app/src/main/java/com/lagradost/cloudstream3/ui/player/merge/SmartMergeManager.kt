@@ -32,7 +32,7 @@ object SmartMergeManager {
      * break ties INSIDE the same server. */
     fun ranked(links: List<VideoLink>): List<VideoLink> =
         links.sortedWith(
-            compareBy<VideoLink> { SourceGroups.serverTier(it.first?.source ?: it.first?.name.orEmpty()) }
+            compareBy<VideoLink> { SourceGroups.serverTier(SourceGroups.serverToken(it.first?.name, it.first?.url)) }
                 .thenBy { kinoLinkLanguageTier(it.first?.name) }
                 .thenByDescending { it.first?.let { link -> StreamShapeProbe.shapeOf(link.url)?.maxHeight } ?: 0 }
         )
@@ -135,7 +135,7 @@ object SmartMergeManager {
     private fun score(link: VideoLink): Int {
         // V80: server tier dominates — V1 outranks everything; language
         // and height only order rows within the same server.
-        val server = SourceGroups.serverTier(link.first?.source ?: link.first?.name.orEmpty())
+        val server = SourceGroups.serverTier(SourceGroups.serverToken(link.first?.name, link.first?.url))
         val tier = kinoLinkLanguageTier(link.first?.name)
         val height = link.first?.let { StreamShapeProbe.shapeOf(it.url)?.maxHeight } ?: 0
         return (1000 - server) * 100_000 + (4 - tier) * 1000 + height

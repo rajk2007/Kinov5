@@ -155,11 +155,13 @@ import android.text.Spanned
 import android.text.style.ForegroundColorSpan
 import android.text.style.StyleSpan
 import android.graphics.Typeface
+import android.os.SystemClock
 import com.lagradost.cloudstream3.utils.txt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -186,68 +188,6 @@ import kotlin.math.roundToInt
  * purple, 3 gold hits) so the text stays readable and never a rainbow;
  * matches are case-insensitive and whole-word.
  */
-fun kinoHighlightPlot(plot: String): SpannableString {
-    val spannable = SpannableString(plot)
-    if (plot.isBlank()) return spannable
-
-    data class Bucket(val words: List<String>, val color: Int, val cap: Int)
-    val buckets = listOf(
-        // red — plot-critical phrases
-        Bucket(
-            listOf(
-                "must", "forced to", "betray", "betrayal", "sacrifice", "sacrifices",
-                "revenge", "war", "battle", "save", "rescue", "kill", "killed",
-                "death", "dies", "danger", "threat", "secret", "mission", "fight", "hunt",
-                "chase", "escape", "destroy", "destroys", "reveals", "must choose"
-            ),
-            0xFFE50914.toInt(), 3
-        ),
-        // purple — unique concepts / twists
-        Bucket(
-            listOf(
-                "mysterious", "mystery", "ancient", "supernatural", "time travel",
-                "time-travel", "parallel", "dimension", "portal", "wormhole", "prophecy",
-                "cursed", "curse", "destiny", "dystopian", "apocalypse", "undead",
-                "haunted", "twist", "identity", "revealed to be", "discovers a", "superpower"
-            ),
-            0xFFA78BFA.toInt(), 3
-        ),
-        // gold — special details
-        Bucket(
-            listOf(
-                "legendary", "iconic", "award", "oscar", "masterpiece", "epic",
-                "first ever", "never-before", "record-breaking", "greatest",
-                "unforgettable", "visionary", "stunning"
-            ),
-            0xFFFBBF24.toInt(), 3
-        ),
-    )
-
-    val lower = plot.lowercase()
-    for (bucket in buckets) {
-        var hits = 0
-        for (word in bucket.words) {
-            if (hits >= bucket.cap) break
-            var from = 0
-            while (hits < bucket.cap) {
-                val idx = lower.indexOf(word, from)
-                if (idx < 0) break
-                spannable.setSpan(
-                    ForegroundColorSpan(bucket.color),
-                    idx, idx + word.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
-                )
-                spannable.setSpan(
-                    StyleSpan(Typeface.BOLD),
-                    idx, idx + word.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
-                )
-                hits++
-                from = idx + word.length
-            }
-        }
-    }
-    return spannable
-}
-
 fun cleanDetailTags(tags: List<String>?): List<String> {
     val regions = setOf(
         "us", "usa", "uk", "british", "american", "international", "indian",
@@ -270,13 +210,43 @@ fun cleanDetailTags(tags: List<String>?): List<String> {
     }.distinct()
 }
 
+fun isoLanguageName(code: String): String = when (code.lowercase()) {
+    "hi" -> "Hindi"
+    "en" -> "English"
+    "te" -> "Telugu"
+    "ta" -> "Tamil"
+    "ml" -> "Malayalam"
+    "kn" -> "Kannada"
+    "bn" -> "Bengali"
+    "mr" -> "Marathi"
+    "gu" -> "Gujarati"
+    "pa" -> "Punjabi"
+    "ur" -> "Urdu"
+    "ar" -> "Arabic"
+    "fr" -> "French"
+    "de" -> "German"
+    "es" -> "Spanish"
+    "ja" -> "Japanese"
+    "ko" -> "Korean"
+    "zh" -> "Chinese"
+    "ru" -> "Russian"
+    "it" -> "Italian"
+    "pt" -> "Portuguese"
+    "tr" -> "Turkish"
+    "th" -> "Thai"
+    "id" -> "Indonesian"
+    else -> code.uppercase()
+}
+
 open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
     BindingCreator.Inflate(FragmentResultSwipeBinding::inflate)
 ), PlayerView.Callbacks {
     // Links are expensive to resolve, so keep them across result-fragment recreation.
     private val prefetchingDownloadLinks = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private var lastDownloadSheetClickAt = 0L
 
     companion object {
+        private var activeDownloadSheet: BottomSheetDialog? = null
         private val persistentDownloadLinks =
             java.util.concurrent.ConcurrentHashMap<String, List<ExtractorLink>>()
 
@@ -439,6 +409,12 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
         ep: ResultEpisode,
         downloadEpisodes: List<ResultEpisode> = listOf(ep),
     ) {
+        if (activeDownloadSheet?.isShowing == true) return
+        activeDownloadSheet?.dismiss()
+        activeDownloadSheet = null
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastDownloadSheetClickAt < 400L) return
+        lastDownloadSheetClickAt = now
         val activityContext = activity ?: return
         val pageUrl = arguments?.getString("url") ?: run {
             Toast.makeText(activityContext, "Missing url", Toast.LENGTH_SHORT).show()
@@ -462,9 +438,11 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
             return
         }
         // V78: the external original-language lookup is gone; "Original" stays as-is.
-        fun renderLinks(links: List<ExtractorLink>) {
+        val linksState = androidx.compose.runtime.mutableStateOf(cachedLinks.distinctBy { it.url })
+        composeView.setContent {
+            val links = linksState.value
             val selectedLang = links.firstOrNull()?.languageKey(tmdbOriginalLanguage.value).orEmpty()
-            val downloadedHeights = if (downloadEpisodes.size == 1) {
+            val currentDownloadedHeights = if (downloadEpisodes.size == 1) {
                 val isMovie = loadedResponse is MovieLoadResponse
                 val season = ep.season ?: 1
                 DirectDownloadManager.activeDownloads.value.values
@@ -483,127 +461,154 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
             } else {
                 emptySet()
             }
-            composeView.setContent {
-                androidx.compose.material3.MaterialTheme {
-                    if (links.isEmpty()) {
-                        DownloadOptionsSheetWithFallback(
-                            isDetecting = true,
-                            onDismiss = { dialog.dismiss() },
-                        )
-                    } else {
+            androidx.compose.material3.MaterialTheme {
+                if (links.isEmpty()) {
+                    DownloadOptionsSheetWithFallback(
+                        isDetecting = true,
+                        onDismiss = { dialog.dismiss() },
+                    )
+                } else {
                         DownloadOptionsSheet(
                             links = links,
                             title = loadedResponse.name,
                             apiName = apiName,
                             isMovie = loadedResponse is MovieLoadResponse,
                             originalLanguage = tmdbOriginalLanguage.value,
-                            downloadedHeights = downloadedHeights,
+                            downloadedHeights = currentDownloadedHeights,
+                            posterUrl = loadedResponse.posterUrl,
+                            metaYear = loadedResponse.year?.toString(),
+                            metaGenres = loadedResponse.tags.orEmpty(),
+                            metaRating = loadedResponse.score?.toStringNull(0.1, 10, 1, false, '.')?.toString(),
+                            metaAgeCert = loadedResponse.contentRating,
+                            metaRuntimeText = loadedResponse.duration?.let { "${it / 60}h ${it % 60}m" },
+                            metaSynopsis = loadedResponse.plot,
+                            selectedCount = downloadEpisodes.size,
                             onDownload = { selectedLink, selectedHeight, estimatedSizeBytes ->
-                                dialog.dismiss()
-                                lifecycleScope.launch(Dispatchers.IO) {
-                                    try {
-                                        val api = APIHolder.getApiFromNameNull(apiName) ?: return@launch
-                                        val response = loadedResponse
-                                        val isMovie = response is MovieLoadResponse
-                                        val selectedLanguage = selectedLink.languageKey(tmdbOriginalLanguage.value)
-                                        val selectedQuality = selectedLink.effectiveQuality()
+                            dialog.dismiss()
+                            lifecycleScope.launch(Dispatchers.IO) {
+                                try {
+                                    val api = APIHolder.getApiFromNameNull(apiName) ?: return@launch
+                                    val response = loadedResponse
+                                    val isMovie = response is MovieLoadResponse
+                                    val selectedLanguage = selectedLink.languageKey(tmdbOriginalLanguage.value)
+                                    val selectedQuality = selectedLink.effectiveQuality()
 
-                                        downloadEpisodes.forEachIndexed { index, episode ->
-                                            val episodeLink = if (downloadEpisodes.size == 1) {
-                                                selectedLink
-                                            } else {
-                                                val episodeData = episode.data.takeIf { !APIRepository.isInvalidData(it) } ?: pageUrl
-                                                val episodeLinks = mutableListOf<ExtractorLink>()
-                                                APIRepository(api).loadLinks(
-                                                    data = episodeData,
-                                                    isCasting = false,
-                                                    subtitleCallback = { },
-                                                    callback = { candidate -> episodeLinks += candidate },
-                                                )
-                                                val usable = filterDownloadLinks(episodeLinks)
-                                                val sameSource = usable.filter { it.source.equals(selectedLink.source, true) }
-                                                val sameLanguage = usable.filter { it.languageKey(tmdbOriginalLanguage.value).equals(selectedLanguage, true) }
-                                                sameSource.firstOrNull {
-                                                    it.effectiveQuality() == selectedQuality &&
-                                                        it.languageKey(tmdbOriginalLanguage.value).equals(selectedLanguage, true)
-                                                } ?: sameSource.firstOrNull { it.effectiveQuality() == selectedQuality }
-                                                    ?: sameLanguage.firstOrNull { it.effectiveQuality() == selectedQuality }
-                                                    ?: sameLanguage.firstOrNull()
-                                                    ?: usable.maxByOrNull { it.effectiveQuality() }
-                                            } ?: return@forEachIndexed
-
-                                            val season = episode.season ?: 1
-                                            val title = if (isMovie) response.name else "${response.name} - S${season}E${episode.episode}"
-                                            val langTag = selectedLanguage.replace(Regex("[^A-Za-z0-9]"), "").take(12).ifEmpty { "default" }
-                                            val fileName = if (isMovie) "${response.name}_${langTag}_${selectedHeight}p"
-                                            else "${response.name}_S${season}E${episode.episode}_${langTag}_${selectedHeight}p"
-                                            ensureDownloadPath(activityContext)
-                                            val started = DirectDownloadManager.startDownload(
-                                                context = activityContext,
-                                                link = episodeLink,
-                                                title = title,
-                                                fileName = fileName,
-                                                posterUrl = response.posterUrl,
-                                                apiName = apiName,
-                                                selectedHeight = selectedHeight,
-                                                parentTitle = response.name,
-                                                language = selectedLanguage,
-                                                season = if (isMovie) null else season,
-                                                episode = if (isMovie) null else episode.episode,
-                                                estimatedSizeBytes = estimatedSizeBytes,
-                                                dataUrl = episode.data.takeIf { !APIRepository.isInvalidData(it) } ?: pageUrl,
+                                    downloadEpisodes.forEachIndexed { index, episode ->
+                                        val episodeLink = if (downloadEpisodes.size == 1) {
+                                            selectedLink
+                                        } else {
+                                            val episodeData = episode.data.takeIf { !APIRepository.isInvalidData(it) } ?: pageUrl
+                                            val episodeLinks = mutableListOf<ExtractorLink>()
+                                            APIRepository(api).loadLinks(
+                                                data = episodeData,
+                                                isCasting = false,
+                                                subtitleCallback = { },
+                                                callback = { candidate -> episodeLinks += candidate },
                                             )
-                                            if (started) {
-                                                withContext(Dispatchers.Main) {
-                                                    Toast.makeText(activityContext, "Download started: $title", Toast.LENGTH_SHORT).show()
-                                                }
+                                            val usable = filterDownloadLinks(episodeLinks)
+                                            val sameSource = usable.filter { it.source.equals(selectedLink.source, true) }
+                                            val sameLanguage = usable.filter { it.languageKey(tmdbOriginalLanguage.value).equals(selectedLanguage, true) }
+                                            sameSource.firstOrNull {
+                                                it.effectiveQuality() == selectedQuality &&
+                                                    it.languageKey(tmdbOriginalLanguage.value).equals(selectedLanguage, true)
+                                            } ?: sameSource.firstOrNull { it.effectiveQuality() == selectedQuality }
+                                                ?: sameLanguage.firstOrNull { it.effectiveQuality() == selectedQuality }
+                                                ?: sameLanguage.firstOrNull()
+                                                ?: usable.maxByOrNull { it.effectiveQuality() }
+                                        } ?: return@forEachIndexed
+
+                                        val season = episode.season ?: 1
+                                        val title = if (isMovie) response.name else "${response.name} - S${season}E${episode.episode}"
+                                        val langTag = selectedLanguage.replace(Regex("[^A-Za-z0-9]"), "").take(12).ifEmpty { "default" }
+                                        val fileName = if (isMovie) "${response.name}_${langTag}_${selectedHeight}p"
+                                        else "${response.name}_S${season}E${episode.episode}_${langTag}_${selectedHeight}p"
+                                        ensureDownloadPath(activityContext)
+                                        val started = DirectDownloadManager.startDownload(
+                                            context = activityContext,
+                                            link = episodeLink,
+                                            title = title,
+                                            fileName = fileName,
+                                            posterUrl = response.posterUrl,
+                                            apiName = apiName,
+                                            selectedHeight = selectedHeight,
+                                            parentTitle = response.name,
+                                            language = selectedLanguage,
+                                            season = if (isMovie) null else season,
+                                            episode = if (isMovie) null else episode.episode,
+                                            estimatedSizeBytes = estimatedSizeBytes,
+                                            dataUrl = episode.data.takeIf { !APIRepository.isInvalidData(it) } ?: pageUrl,
+                                        )
+                                        if (started) {
+                                            withContext(Dispatchers.Main) {
+                                                Toast.makeText(activityContext, "Download started: $title", Toast.LENGTH_SHORT).show()
                                             }
                                         }
-                                    } catch (error: Exception) {
-                                        logError(error)
-                                        withContext(Dispatchers.Main) {
-                                            Toast.makeText(activityContext, "Failed to start download: ${error.message}", Toast.LENGTH_LONG).show()
-                                        }
+                                    }
+                                } catch (error: Exception) {
+                                    logError(error)
+                                    withContext(Dispatchers.Main) {
+                                        Toast.makeText(activityContext, "Failed to start download: ${error.message}", Toast.LENGTH_LONG).show()
                                     }
                                 }
-                            },
-                            onDismiss = { dialog.dismiss() },
-                        )
-                    }
+                            }
+                        },
+                        onDismiss = { dialog.dismiss() },
+                    )
                 }
             }
         }
 
-        // Render the selector before any network operation. Cached links are immediately usable;
-        // otherwise the same selector shape is visible while links are resolved in the background.
-        renderLinks(cachedLinks)
+        // Render the selector once. Cached links are immediately usable; otherwise the same
+        // selector shape is visible while links are resolved in the background.
         dialog.setContentView(composeView)
+        activeDownloadSheet = dialog
+        dialog.setOnDismissListener {
+            if (activeDownloadSheet === dialog) activeDownloadSheet = null
+        }
         dialog.show()
 
         lifecycleScope.launch(Dispatchers.IO) {
             try {
                 val api = APIHolder.getApiFromNameNull(apiName) ?: return@launch
-                val links = cachedLinks.ifEmpty {
+                // V90: the links are ALWAYS resolved again (Raj: "please fix
+                // the download, we tried multiple times but it's still same").
+                // Cached links only fill the sheet until fresh links arrive —
+                // they can be minutes old by now, and a signed link that old
+                // is refused. The Compose state grows without replacing the UI.
+                val links = run {
                     val resolved = mutableListOf<ExtractorLink>()
+                    val seenUrls = mutableSetOf<String>()
+                    val accumulated = LinkedHashMap<String, ExtractorLink>()
+                    linksState.value.forEach { cached ->
+                        accumulated[cached.url] = cached
+                        seenUrls += cached.url
+                    }
                     val data = ep.data.takeIf { !APIRepository.isInvalidData(it) } ?: pageUrl
                     APIRepository(api).loadLinks(
                         data = data,
                         isCasting = false,
                         subtitleCallback = { },
                         callback = { link ->
-                            resolved += link
+                            if (seenUrls.add(link.url)) resolved += link
                             val progressive = filterDownloadLinks(resolved)
+                            progressive.forEach { candidate -> accumulated.putIfAbsent(candidate.url, candidate) }
                             lifecycleScope.launch(Dispatchers.Main) {
-                                if (isAdded && dialog.isShowing) renderLinks(progressive)
+                                if (isAdded && dialog.isShowing) linksState.value = accumulated.values.toList()
                             }
                         },
                     )
-                    filterDownloadLinks(resolved).also {
-                        cacheDownloadLinks(cacheKey, it)
+                    filterDownloadLinks(resolved).also { filtered ->
+                        filtered.forEach { candidate -> accumulated.putIfAbsent(candidate.url, candidate) }
+                        cacheDownloadLinks(cacheKey, accumulated.values.toList())
                     }
                 }
                 withContext(Dispatchers.Main) {
-                    if (isAdded && dialog.isShowing) renderLinks(links)
+                    if (isAdded && dialog.isShowing) {
+                        val merged = LinkedHashMap<String, ExtractorLink>()
+                        linksState.value.forEach { current -> merged[current.url] = current }
+                        links.forEach { current -> merged.putIfAbsent(current.url, current) }
+                        linksState.value = merged.values.toList()
+                    }
                 }
             } catch (error: Exception) {
                 logError(error)
@@ -1261,6 +1266,8 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
         syncBinding = null
         recommendationBinding = null
         activity?.detachBackPressedCallback(this@ResultFragmentPhone.toString())
+        activeDownloadSheet?.dismiss()
+        activeDownloadSheet = null
         super.onDestroyView()
     }
 
@@ -1332,6 +1339,11 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
     override fun onBindingCreated(binding: FragmentResultSwipeBinding, savedInstanceState: Bundle?) {
         // Set up sub-binding references
         viewModel = ViewModelProvider(this)[ResultViewModel2::class.java]
+        viewLifecycleOwner.lifecycleScope.launch {
+            viewModel.originalLanguageCode.collect { code ->
+                tmdbOriginalLanguage.value = code?.let(::isoLanguageName)
+            }
+        }
         syncModel = ViewModelProvider(this)[SyncViewModel::class.java]
         updateUIEvent += ::updateUI
 
@@ -1555,27 +1567,9 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
                     }
                 })
             */
-            resultBinding?.resultSubscribeInline?.setOnClickListener {
-                viewModel.toggleSubscriptionStatus(context) { newStatus: Boolean? ->
-                    if (newStatus == null) return@toggleSubscriptionStatus
-
-                    val message = if (newStatus) {
-                        // Kinda icky to have this here, but it works.
-                        SubscriptionWorkManager.enqueuePeriodicWork(context)
-                        R.string.subscription_new
-                    } else {
-                        R.string.subscription_deleted
-                    }
-
-                    val name = (viewModel.page.value as? Resource.Success)?.value?.title
-                        ?: com.lagradost.cloudstream3.utils.txt(R.string.no_data)
-                            .asStringNull(context) ?: ""
-                    showToast(
-                        com.lagradost.cloudstream3.utils.txt(message, name),
-                        Toast.LENGTH_SHORT
-                    )
-                }
-            }
+            // V86: the subscribe listener is REMOVED with its button (the
+            // bell square beside Download All) — Raj: "remove the subscribe
+            // button from anime and series".
             mediaRouteButton.apply {
                 val chromecastSupport = api?.hasChromecastSupport == true
                 alpha = if (chromecastSupport) 1f else 0.3f
@@ -1685,20 +1679,8 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
             }
         }
 
-        observeNullable(viewModel.subscribeStatus) { isSubscribed ->
-            // V33: the Subscribe bell is always offered on series pages (it used to be hidden until you were subscribed)
-            resultBinding?.resultSubscribeInline?.isVisible =
-                viewModel.getCurrentResponse()?.isMovie() != true
-            if (isSubscribed == null) return@observeNullable
-
-            val drawable = if (isSubscribed) {
-                R.drawable.ic_baseline_notifications_active_24
-            } else {
-                R.drawable.baseline_notifications_none_24
-            }
-
-            resultBinding?.resultSubscribeInline?.setImageResource(drawable)
-        }
+        // V86: the subscribeStatus observer is REMOVED with the button —
+        // there is no subscribe bell to reflect the status on any more.
 
         observeNullable(viewModel.episodes) { episodes ->
             resultBinding?.apply {
@@ -1853,16 +1835,32 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
                     resultMetaDuration.setText(d.durationText)
                     resultMetaRating.setText(d.ratingText)
                     resultMetaStatus.setText(d.onGoingText)
-                    // V84: the HD age pill — the enrichment mapped TMDB's
-                    // certification to "12+"/"16+"/"18+", shown as "HD 16+".
+                    // V84: the age pill. V89: the badge reads the way the
+                    // certificate itself does — U, U/A 7+, U/A 13+, U/A 16+
+                    // or A (Raj: "just the U U/A A then age +") with no
+                    // "HD" in front; a rating the table does not know keeps
+                    // its own text. The pill is white now, like the rating.
                     val ageText = d.contentRatingText?.asStringNull(root.context)
-                    resultMetaAge.text = ageText?.let { if (it.startsWith("HD", true)) it else "HD $it" }
+                        ?.let { tmdbCertToAge(it) ?: it }
+                        ?.removePrefix("HD ")
+                        ?.trim()
+                    resultMetaAge.text = ageText
                     resultMetaAge.isGone = ageText.isNullOrBlank()
                     // V33: empty meta pills must not leave gaps
                     resultMetaYear.isGone = d.yearText == null
                     resultMetaRating.isGone = d.ratingText == null
                     resultMetaStatus.isGone = d.onGoingText == null
                     resultMetaDuration.isGone = d.durationText == null
+                    // V89: a "|" only between two pills that are both shown
+                    // (Raj: "add a line (mean this "|") in between year,
+                    // rating, runtime and legal age").
+                    val metaPills = listOf(resultMetaYear, resultMetaRating, resultMetaStatus, resultMetaDuration, resultMetaAge)
+                    val metaDividers = listOf(resultMetaDiv1, resultMetaDiv2, resultMetaDiv3, resultMetaDiv4)
+                    metaDividers.forEachIndexed { index, divider ->
+                        val shownBefore = metaPills.take(index + 1).any { !it.isGone }
+                        val shownAfter = metaPills.drop(index + 1).any { !it.isGone }
+                        divider.isGone = !(shownBefore && shownAfter)
+                    }
                     // V84: the tagline quote card above the description.
                     val taglineText = d.taglineText?.asStringNull(root.context)
                     resultTaglineQuote.text = taglineText?.let { "“$it”" } ?: ""
@@ -1910,14 +1908,12 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
 
                     var isExpanded = false
                     resultDescription.apply {
-                        // V84: the plot is SELECTIVELY COLORIZED cinema —
-                        // white body, red plot-points, purple twists, gold
-                        // details, bold only on the highlighted phrases
-                        // (Raj's design: "colors should guide the reader's
-                        // attention, not turn the description into a
-                        // rainbow" — the highlighter caps itself).
+                        // V86: the plot is PLAIN text — no color highlight
+                        // (Raj: "in details screen don't highlight
+                        // description with colour — just remove the
+                        // highlight colour").
                         val plotString = d.plotText.asStringNull(context) ?: ""
-                        text = kinoHighlightPlot(plotString)
+                        text = plotString
                         // V43: "More"/"Less" label — visible whenever the
                         // 3-line cap clips the plot, so it is clear text is
                         // missing; tapping it (or the text) toggles.
@@ -1959,9 +1955,8 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
                     resultTabs.isVisible = !isMovie
                     // V33: movies have no tabs, season pills or episode list
                     resultEpisodeContent.isVisible = !isMovie
-                    // V35: hide the whole subscribe square on movies (no empty box)
-                    resultSubscribeSquare.isVisible = !isMovie
-                    resultSubscribeInline.isVisible = !isMovie
+                    // V86: the subscribe square is REMOVED entirely — no
+                    // visibility writes for a view that no longer exists.
                     // V35: the season chips replace the legacy season pill
                     resultSeasonButton.isVisible = false
                     resultNextAiringHolder.isGone = d.nextAiringEpisode == null && d.nextAiringDate == null

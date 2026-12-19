@@ -59,7 +59,7 @@ fun KinoNotificationsCenter(
     onDismiss: () -> Unit,
     onMarkRead: (Long) -> Unit
 ) {
-    val KinoBackground = Color(0xFF08090C)
+    val KinoBackground = Color(0xFF00001A)
     val KinoSurface = Color(0xFF14161C)
     val KinoRed = Color(0xFFE50914)
     val KinoPurple = Color(0xFF8B5CF6)

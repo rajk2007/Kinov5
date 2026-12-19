@@ -1,5 +1,6 @@
 package com.lagradost.cloudstream3
 import com.lagradost.cloudstream3.plugins.RepositoryManager
+import com.rajk2007.kino.debug.KinoLifecycleLog
 import com.lagradost.cloudstream3.ui.settings.extensions.RepositoryData
 
 import android.animation.ValueAnimator
@@ -209,6 +210,7 @@ import com.lagradost.cloudstream3.AutoDownloadMode
 import com.lagradost.cloudstream3.amap
 
 class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCallback {
+    private var lastLoggedConfiguration: Configuration? = null
     companion object {
         var activityResultLauncher: ActivityResultLauncher<Intent>? = null
 
@@ -609,9 +611,29 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
+        val oldConfig = lastLoggedConfiguration ?: Configuration(resources.configuration)
+        val oldNight = oldConfig.uiMode and Configuration.UI_MODE_NIGHT_MASK
+        val newNight = newConfig.uiMode and Configuration.UI_MODE_NIGHT_MASK
+        KinoLifecycleLog.log(
+            "MainActivity.onConfigurationChanged",
+            "night=$oldNight->$newNight uiMode=${oldConfig.uiMode}->${newConfig.uiMode} " +
+                "densityDpi=${oldConfig.densityDpi}->${newConfig.densityDpi} " +
+                "orientation=${oldConfig.orientation}->${newConfig.orientation} " +
+                "fontScale=${oldConfig.fontScale}->${newConfig.fontScale} " +
+                "locale=${oldConfig.locale}->${newConfig.locale}"
+        )
+        lastLoggedConfiguration = Configuration(newConfig)
         super.onConfigurationChanged(newConfig)
         updateLocale() // android fucks me by chaining lang when rotating the phone
-        updateTheme(this) // Update if system theme
+        if (oldNight != newNight) {
+            KinoLifecycleLog.log(
+                "MainActivity.uiModeCandidateMitigation",
+                "night mode changed $oldNight->$newNight; reloading theme and overlays"
+            )
+            loadThemes(this)
+        } else {
+            updateTheme(this) // Update if system theme
+        }
 
         val navHostFragment =
             supportFragmentManager.findFragmentById(R.id.nav_host_fragment) as NavHostFragment
@@ -755,8 +777,14 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        KinoLifecycleLog.log("MainActivity.onStart")
+    }
+
     override fun onResume() {
         super.onResume()
+        KinoLifecycleLog.log("MainActivity.onResume")
         afterPluginsLoadedEvent += ::onAllPluginsLoaded
         setActivityInstance(this)
         try {
@@ -769,6 +797,7 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
     }
 
     override fun onPause() {
+        KinoLifecycleLog.log("MainActivity.onPause")
         super.onPause()
 
         // Start any delayed updates
@@ -783,6 +812,11 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
         } catch (e: Exception) {
             logError(e)
         }
+    }
+
+    override fun onStop() {
+        KinoLifecycleLog.log("MainActivity.onStop")
+        super.onStop()
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean =
@@ -829,6 +863,11 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
     }
 
     override fun onDestroy() {
+        KinoLifecycleLog.log(
+            "MainActivity.onDestroy",
+            "isFinishing=$isFinishing isChangingConfigurations=$isChangingConfigurations " +
+                "changingConfigurations=$changingConfigurations"
+        )
         filesToDelete.forEach { path ->
             val result = File(path).deleteRecursively()
             if (result) {
@@ -848,6 +887,7 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
     }
 
     override fun onNewIntent(intent: Intent) {
+        KinoLifecycleLog.log("MainActivity.onNewIntent", "action=${intent.action} flags=${intent.flags} data=${intent.data}")
         super.onNewIntent(intent)
         handleNotificationIntent(intent)
         handleAppIntent(intent)
@@ -1325,6 +1365,12 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        lastLoggedConfiguration = Configuration(resources.configuration)
+        KinoLifecycleLog.log(
+            "MainActivity.onCreate",
+            "savedInstanceStateNull=${savedInstanceState == null} action=${intent?.action} " +
+                "flags=${intent?.flags} data=${intent?.data}"
+        )
         app.initClient(this, ignoreSSL = false)
         @OptIn(UnsafeSSL::class)
         insecureApp.initClient(this, ignoreSSL = true)
@@ -1358,6 +1404,12 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
         } catch (e: Exception) {
             e.printStackTrace()
         }
+        // V92: the crash-loop counter clears once this start has stood up
+        // for a minute — a real session is never a crash loop, and the
+        // next crash starts the rapid-restart count from zero again.
+        android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+            CloudStreamApp.exceptionHandler?.clearRapidRestarts()
+        }, 60_000L)
         setLastError(this)
 
         val settingsForProvider = SettingsJson()

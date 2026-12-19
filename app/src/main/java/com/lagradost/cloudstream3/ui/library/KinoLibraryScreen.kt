@@ -69,10 +69,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -93,7 +97,7 @@ import com.lagradost.cloudstream3.utils.downloader.DirectDownloadManager
 import com.lagradost.cloudstream3.utils.downloader.DirectDownloadStatus
 import com.lagradost.cloudstream3.utils.DataStoreHelper
 
-private val KinoBackgroundTop = Color(0xFF0D0D0F)
+private val KinoBackgroundTop = Color(0xFF00001A)
 private val KinoBackgroundBottom = Color(0xFF1A1A2E)
 private val KinoSurface = Color(0xCC171827)
 private val KinoSurfaceSoft = Color(0x991F2032)
@@ -109,6 +113,9 @@ fun KinoLibraryScreen(
     onProfileClick: () -> Unit = {},
 ) {
     val continueWatching by viewModel.continueWatching.collectAsState()
+    // V87: the status-bar inset height in px — the pinned band over the
+    // library list's top is exactly this tall.
+    val statusBarTopPx = WindowInsets.statusBars.getTop(LocalDensity.current).toFloat()
     val legacyDownloads by viewModel.downloads.collectAsState()
     val directDownloads by DirectDownloadManager.activeDownloads.collectAsState()
     val context = LocalContext.current
@@ -167,7 +174,24 @@ fun KinoLibraryScreen(
     LazyColumn(
         modifier = Modifier.fillMaxSize().background(
             Brush.verticalGradient(listOf(KinoBackgroundTop, KinoBackgroundBottom))
-        ),
+        ).drawWithContent {
+            drawContent()
+            // V87: the same pinned STATUS BAND as the home — an opaque strip
+            // over the list's top behind the clock/battery row, with a soft
+            // edge line at its bottom (Raj asked for the border in BOTH
+            // sections). Content scrolls under it and never mixes with the
+            // status icons; the V86 hairline it replaces scrolled away and
+            // read as "just a thin white line".
+            drawRect(
+                color = KinoBackgroundTop,
+                size = Size(size.width, statusBarTopPx)
+            )
+            drawRect(
+                color = Color(0x2EFFFFFF),
+                topLeft = Offset(0f, statusBarTopPx),
+                size = Size(size.width, 1f)
+            )
+        },
         contentPadding = PaddingValues(bottom = 24.dp),
     ) {
         item {
@@ -299,6 +323,9 @@ private fun LibraryHeader() {
         modifier = Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.statusBars)
             .padding(horizontal = 16.dp, vertical = 15.dp),
     ) {
+        // V87: the status separation moved to the pinned band on the list
+        // itself (see the LazyColumn's drawWithContent) — the header is the
+        // plain inset-padded row again.
         Text("KINO", color = KinoRed, fontSize = 28.sp, fontWeight = FontWeight.Bold, letterSpacing = 3.sp)
     }
 }
@@ -328,8 +355,12 @@ private fun ContinueWatchingCard(
     onLongPress: () -> Unit,
 ) {
     val view = LocalView.current
-    val completed = media.duration > 0L &&
-        (media.duration - media.position).coerceAtLeast(0L) <= media.duration * 5L / 100L
+    // V88: "Completed" only when the title is REALLY completed — the
+    // last minute at most (see isReallyCompleted). The old rule (95%
+    // watched) called a 3h25m movie "Completed" with 8 minutes left,
+    // while the details screen still offered "Resume · 8 minutes left"
+    // (Raj: "don't show completed until it's really completed").
+    val completed = isReallyCompleted(media)
     val progress = if (media.duration > 0L) (media.position.toFloat() / media.duration).coerceIn(0f, 1f) else 0f
     val displayedProgress = if (completed) 1f else progress
     Column(Modifier.width(165.dp).combinedClickable(
@@ -350,8 +381,17 @@ private fun ContinueWatchingCard(
                     .clickable(onClick = onClick).padding(horizontal = 12.dp, vertical = 7.dp),
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Icon(Icons.Default.PlayArrow, contentDescription = "Resume Play", tint = Color.White, modifier = Modifier.size(16.dp))
-                    Text("Resume Play", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                    if (completed) {
+                        // V86: a finished movie/episode shows COMPLETED with a
+                        // gold check in the center pill (Raj: "when the movie
+                        // is completed library section should show completed
+                        // in the middle where it shows continue watching").
+                        Icon(Icons.Default.CheckCircle, contentDescription = "Completed", tint = Color(0xFFFBBF24), modifier = Modifier.size(16.dp))
+                        Text("Completed", color = Color(0xFFFBBF24), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                    } else {
+                        Icon(Icons.Default.PlayArrow, contentDescription = "Resume Play", tint = Color.White, modifier = Modifier.size(16.dp))
+                        Text("Resume Play", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                    }
                 }
             }
             Text(
@@ -378,17 +418,33 @@ private fun ContinueWatchingCard(
 }
 
 private fun continueWatchingLabel(media: KinoLibraryItem): String {
-    // V85: a fully (or 95%+) watched movie/episode shows "Completed"
-    // instead of "0m left" (Raj: "if I have completed any movie or
-    // episode... instead of that continue watching pill show
-    // completed"). Anything in progress keeps the remaining-time label,
-    // and it never disappears while even 1 second is left.
+    // V85: a fully watched movie/episode shows "Completed" instead of
+    // "0m left" (Raj: "if I have completed any movie or episode... instead
+    // of that continue watching pill show completed"). Anything in
+    // progress keeps the remaining-time label, and it never disappears
+    // while even 1 second is left.
+    // V88: "fully watched" means REALLY completed (isReallyCompleted) —
+    // the old 95% rule marked a 3h25m movie completed at 8 minutes left.
     val remaining = (media.duration - media.position).coerceAtLeast(0L)
-    return if (media.duration > 0L && remaining <= media.duration * 5L / 100L) {
+    return if (isReallyCompleted(media)) {
         "Completed"
     } else {
         "${formatDuration(remaining)} left"
     }
+}
+
+/**
+ * V88: REALLY completed — no more than the last minute of the title is
+ * left (or the position is at/past the duration). The old rule was
+ * "95% watched", which for a 3h25m movie is 10 minutes before the end:
+ * the details screen said "Resume · 8 minutes left" while this card said
+ * "Completed" (Raj: "don't show completed until it's really completed").
+ * The one-minute allowance covers the final seconds a stream reports
+ * after its last frame.
+ */
+private fun isReallyCompleted(media: KinoLibraryItem): Boolean {
+    if (media.duration <= 0L) return false
+    return media.duration - media.position <= 60_000L
 }
 
 @Composable
@@ -738,31 +794,19 @@ private fun sendDownload(context: Context, path: String, title: String) {
 private fun saveDownloadToGallery(context: Context, path: String, title: String) {
     val file = localFile(path) ?: return
     if (!file.isFile) return
-    // V63: keep the REAL container. HLS downloads whose playlists have no
-    // #EXT-X-MAP are MPEG-TS streams — the downloader names them .ts for
-    // exactly that reason — but this save forced <title>.mp4 + video/mp4, so
-    // gallery players rejected the copy ("cannot play this video") while
-    // Kino's own player sniffs the content and plays it fine. A .ts source
-    // now saves as .ts with video/mp2ts, which Android video players
-    // support natively.
-    val isMpegTs = file.extension.equals("ts", true)
-    val safeName = "${cleanLibraryTitle(title).ifBlank { "download" }}${if (isMpegTs) ".ts" else ".mp4"}"
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-        val values = ContentValues().apply {
-            put(MediaStore.Video.Media.DISPLAY_NAME, safeName)
-            put(MediaStore.Video.Media.MIME_TYPE, if (isMpegTs) "video/mp2ts" else "video/mp4")
-            put(MediaStore.Video.Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES)
-            put(MediaStore.Video.Media.IS_PENDING, 1)
-        }
-        val resolver = context.contentResolver
-        val uri = resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values) ?: return
-        runCatching {
-            resolver.openOutputStream(uri)?.use { output -> FileInputStream(file).use { it.copyTo(output) } }
-            values.clear()
-            values.put(MediaStore.Video.Media.IS_PENDING, 0)
-            resolver.update(uri, values, null, null)
-        }.onFailure { resolver.delete(uri, null, null) }
-    }
+    // V63 kept the real container of a single file. V89: an HLS download
+    // is a playlist plus segment folders, not one video file — this used
+    // to copy the playlist TEXT into the gallery, a 12 KB file every
+    // player shows as "0 seconds" (Raj: "when I tried to play that it was
+    // showing 0 seconds and when I open the details it was showing 12kb").
+    // DownloadGalleryExport joins the segments back into a real video (and
+    // muxes in the separate audio track when the download has one) before
+    // it inserts the file into the gallery.
+    com.lagradost.cloudstream3.utils.downloader.DownloadGalleryExport.saveToGallery(
+        context,
+        file.absolutePath,
+        cleanLibraryTitle(title).ifBlank { "download" },
+    )
 }
 
 private data class DownloadGroup(

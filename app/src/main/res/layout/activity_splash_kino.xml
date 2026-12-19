@@ -4,7 +4,7 @@
     android:id="@+id/splash_root"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="#080808">
+    android:background="#00001A">
 
     <LinearLayout
         android:id="@+id/wordmark_layout"

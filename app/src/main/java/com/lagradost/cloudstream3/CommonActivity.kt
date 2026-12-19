@@ -51,6 +51,7 @@ import com.lagradost.cloudstream3.ui.settings.Globals.isLayout
 import com.lagradost.cloudstream3.ui.settings.Globals.TV
 import com.lagradost.cloudstream3.ui.settings.Globals.updateTv
 import com.lagradost.cloudstream3.ui.settings.extensions.PluginAdapter
+import com.rajk2007.kino.debug.KinoLifecycleLog
 import com.lagradost.cloudstream3.utils.AppContextUtils.isRtl
 import com.lagradost.cloudstream3.utils.Coroutines.ioSafe
 import com.lagradost.cloudstream3.utils.Event
@@ -338,6 +339,7 @@ object CommonActivity {
 
     fun loadThemes(act: Activity?) {
         if (act == null) return
+        KinoLifecycleLog.log("CommonActivity.loadThemes", "activity=${act.javaClass.simpleName}")
         val settingsManager = PreferenceManager.getDefaultSharedPreferences(act)
 
         val currentTheme =
