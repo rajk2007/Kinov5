@@ -122,9 +122,14 @@ fun canonicalQualityTier(name: String): String {
     return when { lower.contains("4k") || lower.contains("uhd") || height != null && height >= 2160 || width != null && width >= 3840 -> "2160p"; height != null && height >= 1440 || width != null && width >= 2560 -> "1440p"; height != null && height >= 1080 || width != null && width >= 1920 -> "1080p"; height != null && height >= 720 || width != null && width >= 1280 -> "720p"; height != null && height >= 576 -> "576p"; height != null && height >= 480 -> "480p"; height != null && height > 0 -> "SD"; else -> "Auto" }
 }
 
-fun parseAllLanguagesFromLinkName(name: String, originalLanguage: String? = null): List<String> {
-    val lower = name.lowercase(); val result = mutableListOf<String>()
-    languageVocabulary.forEach { token -> if (Regex("(?<![a-z])${Regex.escape(token)}(?![a-z])").containsMatchIn(lower)) result += normalizeLanguageName(token) }
+fun parseAllLanguagesFromLinkName(name: String, originalLanguage: String? = null): List<String> = parseAllLanguagesFromText(name, originalLanguage)
+
+private fun parseAllLanguagesFromText(text: String, originalLanguage: String? = null): List<String> {
+    val lower = text.lowercase(); val result = mutableListOf<String>()
+    languageVocabulary.forEach { token ->
+        if (Regex("(?<![a-z])${Regex.escape(token)}(?![a-z])").containsMatchIn(lower)) result += normalizeLanguageName(token)
+    }
+    if (Regex("(?<![a-z])(?:mandarin|cantonese)(?![a-z])").containsMatchIn(lower)) result += "Chinese"
     if (Regex("(?<![a-z])(?:org|original)(?![a-z])").containsMatchIn(lower)) originalLanguage?.takeIf { it.isNotBlank() }?.let { result += normalizeLanguageName(it) }
     return result.distinct()
 }
@@ -148,23 +153,28 @@ fun DownloadOptionsSheet(
     val normalizedState = rememberUpdatedState(normalized)
     LaunchedEffect(Unit) { val seen = mutableSetOf<String>(); snapshotFlow { normalizedState.value }.collect { current -> current.filter { seen.add(it.url) }.forEach { link -> launch { QualityProbe.probeAudioLanguages(link).takeIf { it.isNotEmpty() }?.let { multiAudioLanguages = multiAudioLanguages + (link to it) }; probedQualities = probedQualities + (link to QualityProbe.probeVideoQualities(link)) } } } }
     fun ExtractorLink.languageSet(): List<String> {
-        multiAudioLanguages[this]?.takeIf { it.isNotEmpty() }?.let { tracks -> return tracks.map { raw -> if (tracks.size > 1) "${if (raw.equals("Original", true)) originalLanguage ?: "Original" else normalizeLanguageName(raw, originalLanguage ?: "Original")} + Multiple" else normalizeLanguageName(raw, originalLanguage ?: "Original") }.distinct() }
-        return parseAllLanguagesFromLinkName(name, originalLanguage).ifEmpty { listOf(languageKey(originalLanguage)) }
+        val audioLabels = multiAudioLanguages[this].orEmpty()
+        val fromAudio = audioLabels.flatMap { parseAllLanguagesFromText(it, originalLanguage) }.distinct()
+        if (fromAudio.isNotEmpty()) return fromAudio
+        val fromLabel = parseAllLanguagesFromLinkName(name, originalLanguage)
+        if (fromLabel.isNotEmpty()) return fromLabel
+        val fromTitle = parseAllLanguagesFromText(title, originalLanguage)
+        return if (fromTitle.size == 1) fromTitle else listOf("Original")
     }
-    val languageMap = remember(normalized, multiAudioLanguages) { linkedMapOf<String, MutableList<ExtractorLink>>().apply { normalized.forEach { link -> android.util.Log.d("QUALITY_UI", "${link.source} | ${link.name} | ${link.url} | ${link.languageSet()} | ${multiAudioLanguages[link]}"); link.languageSet().forEach { getOrPut(it) { mutableListOf() } += link } } }.mapValues { it.value.distinctBy { link -> link.url } } }
-    fun realHeights(link: ExtractorLink): List<Int> {
-        val probed = probedQualities[link].orEmpty().mapNotNull { quality -> quality.height.takeIf { it > 0 } ?: quality.measuredLabel?.let(::parseQualityHeight) }
-        val named = parseQualityHeight(link.name)?.let(::listOf).orEmpty()
-        val auto = if (link.name.contains("auto", true)) listOf(1080) else emptyList()
-        return (probed + named + auto + listOfNotNull(link.effectiveQuality().takeIf { it > 0 && it != Qualities.Unknown.value })).distinct()
-    }
-    val languages = remember(languageMap, probedQualities) {
-        val passing = languageMap.filterValues { candidates ->
-            val heights = candidates.flatMap(::realHeights)
-            heights.any { it >= 720 } && heights.any { it >= 1080 }
+    val languageMap = remember(normalized, multiAudioLanguages, title, originalLanguage) {
+        val union = linkedMapOf<String, MutableList<ExtractorLink>>()
+        normalized.forEach { link ->
+            val langs = link.languageSet()
+            val height = parseQualityHeight(link.name) ?: link.effectiveQuality().takeIf { it > 0 && it != Qualities.Unknown.value } ?: 0
+            val size = parseSizeFromLegacyName(link.name) ?: "unknown"
+            android.util.Log.d("QUALITY_UI", "${link.source}|${link.name}|${link.url}|langs=[${langs.joinToString(",")}]|height=$height|bucket=${canonicalQualityTier(link.name)}|size=$size")
+            langs.forEach { union.getOrPut(it) { mutableListOf() } += link }
         }
-        (passing.ifEmpty { languageMap }).keys.toList().also { android.util.Log.d("QUALITY_UI", "filteredLanguages=$it") }
+        val ordered = linkedMapOf<String, MutableList<ExtractorLink>>()
+        union.entries.sortedWith(compareBy { it.key.equals("Original", true) }).forEach { (key, value) -> ordered[key] = value.distinctBy { link -> link.url }.toMutableList() }
+        ordered
     }
+    val languages = languageMap.keys.toList()
     var selectedLanguage by remember(languages, originalLanguage) { mutableStateOf(languages.firstOrNull { it.equals("English", true) } ?: languages.firstOrNull { it.equals(originalLanguage, true) } ?: languages.firstOrNull()) }
     LaunchedEffect(languages, originalLanguage) { if (selectedLanguage !in languages) selectedLanguage = languages.firstOrNull { it.equals("English", true) } ?: languages.firstOrNull { it.equals(originalLanguage, true) } ?: languages.firstOrNull() }
     fun bucketHeight(label: String) = label.removeSuffix("p").toIntOrNull() ?: 0
