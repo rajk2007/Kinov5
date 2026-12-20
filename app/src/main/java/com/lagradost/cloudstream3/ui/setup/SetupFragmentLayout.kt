@@ -10,6 +10,7 @@ import com.lagradost.cloudstream3.CloudStreamApp.Companion.setKey
 import com.lagradost.cloudstream3.R
 import com.lagradost.cloudstream3.databinding.FragmentSetupLayoutBinding
 import com.lagradost.cloudstream3.mvvm.safe
+import com.rajk2007.kino.debug.KinoLifecycleLog
 import com.lagradost.cloudstream3.ui.BaseFragment
 import com.lagradost.cloudstream3.utils.UIHelper.fixSystemBarsPadding
 
@@ -48,7 +49,10 @@ class SetupFragmentLayout : BaseFragment<FragmentSetupLayoutBinding>(
                     settingsManager.edit {
                         putInt(getString(R.string.app_layout_key), prefValues[position])
                     }
-                    activity?.recreate()
+                    activity?.let { activity ->
+                        KinoLifecycleLog.log("SetupFragmentLayout", "layout selection=${prefValues[position]}; calling recreate()")
+                        activity.recreate()
+                    }
                 }
 
                 nextBtt.setOnClickListener {

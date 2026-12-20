@@ -168,7 +168,7 @@ private fun GenreFeedScreen(
         loading = false
     }
 
-    Surface(color = Color(0xFF08090C), modifier = Modifier.fillMaxSize()) {
+    Surface(color = Color(0xFF00001A), modifier = Modifier.fillMaxSize()) {
         Column(modifier = Modifier.fillMaxSize()) {
             Row(
                 modifier = Modifier

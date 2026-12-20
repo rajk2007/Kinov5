@@ -2,6 +2,7 @@ package com.lagradost.cloudstream3.ui.home
 
 import android.content.Context
 import android.net.ConnectivityManager
+import android.os.SystemClock
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -25,6 +26,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.coroutines.coroutineContext
 
 /** V45: the home feed is a content-discovery feed — semantic sections, not provider rows. */
 enum class HomeSectionType {
@@ -47,7 +49,11 @@ data class HeroBannerItem(
     val title: String,
     val year: String?,
     val rating: String?,
-    val genre: String?
+    val genre: String?,
+    // V88: minutes, for the duration pill under the hero deck. TMDB's
+    // list endpoints carry no runtime, so the banner posts with null and
+    // fillHeroRuntimes() fills it in from /{type}/{id} right after.
+    val runtime: Int? = null
 )
 
 /** V45: Genre Picks cards open a curated feed for that genre. */
@@ -110,6 +116,8 @@ class KinoHomeViewModel : ViewModel() {
 
     private val _isRefreshing = MutableStateFlow(false)
     val isRefreshing: StateFlow<Boolean> = _isRefreshing.asStateFlow()
+    private val backgroundRefreshLock = Any()
+    private var backgroundRefreshJob: Job? = null
 
     /**
      * V81: the pull-to-refresh handler — re-fetches the full home on the
@@ -120,7 +128,7 @@ class KinoHomeViewModel : ViewModel() {
         _isRefreshing.value = true
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                refreshDataInBackground()
+                refreshDataInBackground("pull to refresh")
                 _networkState.value = if (isNetworkAvailable()) NetworkState.Online else NetworkState.Offline
             } finally {
                 _isRefreshing.value = false
@@ -132,12 +140,12 @@ class KinoHomeViewModel : ViewModel() {
     fun onConnectivityRegained() {
         if (isNetworkAvailable() && _networkState.value != NetworkState.Online) {
             _networkState.value = NetworkState.Online
-            viewModelScope.launch { refreshDataInBackground() }
+            viewModelScope.launch { refreshDataInBackground("connectivity regained") }
         }
     }
 
     init {
-        loadJob = loadData()
+        loadJob = loadData("init")
     }
 
     fun retry() {
@@ -145,10 +153,11 @@ class KinoHomeViewModel : ViewModel() {
             Log.d("KINO_HOME", "Ignoring retry while home is already loading")
             return
         }
-        loadJob = loadData()
+        loadJob = loadData("retry")
     }
 
-    private fun loadData() = viewModelScope.launch(Dispatchers.IO) {
+    private fun loadData(triggerReason: String) = viewModelScope.launch(Dispatchers.IO) {
+        Log.d("KINO_HOME_LOOP", "elapsedRealtime=${SystemClock.elapsedRealtime()} loadData entry reason=$triggerReason")
         // V80: the snapshot restore runs FIRST, before the loading flag is
         // announced — the old order posted _isLoading=true, Compose painted
         // the "Curating your home" spinner frame, and THEN the disk
@@ -157,6 +166,7 @@ class KinoHomeViewModel : ViewModel() {
         // IS the restored home; the spinner only ever appears when there
         // is genuinely nothing on disk or in memory.
         val restoredSnapshot = loadHomeSnapshot()
+        Log.d("KINO_HOME_LOOP", "elapsedRealtime=${SystemClock.elapsedRealtime()} loadData set _isLoading=true reason=$triggerReason")
         _isLoading.value = true
         _error.value = null
         _networkState.value = NetworkState.Loading
@@ -187,10 +197,11 @@ class KinoHomeViewModel : ViewModel() {
             // still fell through into the BLOCKING full fetch on every open
             // past the 30-minute cache window, which felt like relaunching.
             _homeRows.value = diskSnapshot.rows
+            Log.d("KINO_HOME_LOOP", "elapsedRealtime=${SystemClock.elapsedRealtime()} heroItems source=disk snapshot size=${diskSnapshot.hero.size} firstId=${diskSnapshot.hero.firstOrNull()?.movie?.id}")
             _heroBannerItems.value = diskSnapshot.hero
             _networkState.value = if (isNetworkAvailable()) NetworkState.Online else NetworkState.Offline
             _isLoading.value = false
-            launch { refreshDataInBackground() }
+            launch { refreshDataInBackground("disk snapshot cache") }
             viewModelScope.launch(Dispatchers.IO) { runCatching { KinoTapResolver.prefetchAll(diskSnapshot.hero.map { it.movie }) } }
             return@launch
         }
@@ -201,10 +212,11 @@ class KinoHomeViewModel : ViewModel() {
         if (cachedRowsSnapshot != null) {
             Log.d("KINO_HOME", "Using cached home data (${cachedRowsSnapshot.size} rows)")
             _homeRows.value = cachedRowsSnapshot
+            Log.d("KINO_HOME_LOOP", "elapsedRealtime=${SystemClock.elapsedRealtime()} heroItems source=memory cache size=${cachedHeroSnapshot.orEmpty().size} firstId=${cachedHeroSnapshot.orEmpty().firstOrNull()?.movie?.id}")
             _heroBannerItems.value = cachedHeroSnapshot.orEmpty()
             _networkState.value = NetworkState.Online
             _isLoading.value = false
-            launch { refreshDataInBackground() }
+            launch { refreshDataInBackground("memory cache") }
             // V46: warm the tap resolver so hero posters open instantly
             viewModelScope.launch(Dispatchers.IO) { runCatching { KinoTapResolver.prefetchAll(cachedHeroSnapshot.orEmpty().map { it.movie }) } }
             return@launch
@@ -232,6 +244,12 @@ class KinoHomeViewModel : ViewModel() {
             // are already in APIHolder, kinoProvidersReady() is true on
             // the first poll — zero added delay for Raj's reopen case).
             awaitKinoProviders()
+            // V88: the FULL home fetch starts NOW, in parallel with the
+            // early provider fetch below. It used to wait for that fetch,
+            // so the HDHub4u rows always showed first and were then
+            // replaced by the TMDB home. The same deferred is awaited
+            // further down — nothing is fetched twice in this function.
+            val fullDeferred = async { fetchHomeData() }
             val earlyRows = withTimeoutOrNull(20_000L) {
                 runCatching { fetchProviderRows() }.getOrDefault(emptyList())
             }.orEmpty()
@@ -243,23 +261,30 @@ class KinoHomeViewModel : ViewModel() {
             val earlyHero = withTimeoutOrNull(12_000L) {
                 runCatching { fetchProviderHeroItems() }.getOrDefault(emptyList())
             }.orEmpty()
-            if (earlyRows.isNotEmpty()) {
+            // V88: the grace window. The full home fetch started in
+            // parallel above; when it lands inside the window there is
+            // nothing to post early — the screen goes straight from the
+            // skeleton to the COMPLETE home (Raj: "sometimes it shows
+            // HDHub4u home screen then again instantly switch to tmdb").
+            val quickFull = withTimeoutOrNull(FULL_HOME_GRACE_MS) {
+                runCatching { fullDeferred.await() }.getOrNull()
+            }
+            if (quickFull != null) {
+                Log.d("KINO_HOME", "Full home landed inside the grace window - no early post")
+            } else if (earlyRows.isNotEmpty()) {
                 _homeRows.value = earlyRows
                 cachedRows = earlyRows
                 val earlyHeroItems = if (earlyHero.isNotEmpty()) prepareHeroBanner(earlyHero) else _heroBannerItems.value
                 cachedHeroItems = earlyHeroItems
                 cacheTimestamp = System.currentTimeMillis()
-                // V77: save the early home too — a snapshot written at the
-                // first good post means the NEXT open is instant even if
-                // this session dies before the full fetch lands. The hero
-                // carried over (V76 keep-early rule) is what gets saved.
-                // V79: an empty early hero is not persisted either — the
-                // previous snapshot's hero survives instead.
-                if (earlyHeroItems.isNotEmpty()) {
-                    persistHomeSnapshot(earlyRows, earlyHeroItems)
-                }
+                // V88: the early provider-only home is NO LONGER saved as
+                // the disk snapshot. It used to be, so the next app open
+                // showed the HDHub4u rows first and swapped them for the
+                // TMDB home the moment the background refresh landed. The
+                // snapshot on disk is now always a COMPLETE home, written
+                // after the full fetch below.
                 _networkState.value = NetworkState.Online
-                _heroBannerItems.value = earlyHeroItems
+                postHero(earlyHeroItems)
             } else if (!kinoProvidersReady()) {
                 // V76: the plugins had NOT appeared within the 15s budget
                 // (very slow cold start). The full fetch below keeps
@@ -283,14 +308,20 @@ class KinoHomeViewModel : ViewModel() {
                             _homeRows.value = lateRows
                             _networkState.value = NetworkState.Online
                             if (lateHero.isNotEmpty()) {
-                                _heroBannerItems.value = prepareHeroBanner(lateHero)
+                                postHero(prepareHeroBanner(lateHero))
                             }
                         }
                     }
                 }
             }
-            val (rows, heroItems) = withTimeoutOrNull(90_000L) { fetchHomeData() }
-                ?: throw IllegalStateException("Home is taking too long — your connection may be too slow")
+            // V88: the parallel full fetch (started above) is awaited here —
+            // instantly when it already landed inside the grace window.
+            val (rows, heroItems) = quickFull
+                ?: withTimeoutOrNull(90_000L) { fullDeferred.await() }
+                ?: run {
+                    fullDeferred.cancel()
+                    throw IllegalStateException("Home is taking too long — your connection may be too slow")
+                }
             if (rows.isEmpty()) throw IllegalStateException("No home content available")
             // V76: on Raj's network the provider sections are all dead, so the
             // full fetch's rows are the provider rows and its hero list is
@@ -299,7 +330,7 @@ class KinoHomeViewModel : ViewModel() {
             // when the full pass returns nothing for that slot. (When provider
             // answers, its lists are non-empty and take over as before.)
             _homeRows.value = if (rows.isNotEmpty()) rows else _homeRows.value
-            _heroBannerItems.value = if (heroItems.isNotEmpty()) heroItems else _heroBannerItems.value
+            postHero(if (heroItems.isNotEmpty()) heroItems else _heroBannerItems.value)
             cachedRows = if (rows.isNotEmpty()) rows else cachedRows
             cachedHeroItems = if (heroItems.isNotEmpty()) heroItems else cachedHeroItems
             cacheTimestamp = System.currentTimeMillis()
@@ -313,6 +344,7 @@ class KinoHomeViewModel : ViewModel() {
             // less than it should have).
             val keptHeroTail = if (_heroBannerItems.value.isNotEmpty()) _heroBannerItems.value
             else cachedHeroItems.orEmpty()
+            Log.d("KINO_HOME_LOOP", "elapsedRealtime=${SystemClock.elapsedRealtime()} heroItems source=loadData final tail size=${keptHeroTail.size} firstId=${keptHeroTail.firstOrNull()?.movie?.id}")
             _heroBannerItems.value = keptHeroTail
             if (keptHeroTail.isNotEmpty()) {
                 persistHomeSnapshot(_homeRows.value!!, keptHeroTail)
@@ -329,7 +361,21 @@ class KinoHomeViewModel : ViewModel() {
         }
     }
 
-    private suspend fun refreshDataInBackground() {
+    private suspend fun refreshDataInBackground(triggerReason: String) {
+        Log.d("KINO_HOME_LOOP", "elapsedRealtime=${SystemClock.elapsedRealtime()} refreshDataInBackground entry reason=$triggerReason")
+        val currentJob = coroutineContext[Job] ?: return
+        val accepted = synchronized(backgroundRefreshLock) {
+            if (backgroundRefreshJob?.isActive == true) {
+                false
+            } else {
+                backgroundRefreshJob = currentJob
+                true
+            }
+        }
+        if (!accepted) {
+            Log.d("KINO_HOME_LOOP", "elapsedRealtime=${SystemClock.elapsedRealtime()} refreshDataInBackground coalesced reason=$triggerReason active=${backgroundRefreshJob?.isActive}")
+            return
+        }
         try {
             // V72: same 90s backstop — a background job must never linger
             // forever either; on timeout it just stays silent.
@@ -348,7 +394,7 @@ class KinoHomeViewModel : ViewModel() {
                 cacheTimestamp = System.currentTimeMillis()
                 if (keptHero.isNotEmpty()) persistHomeSnapshot(rows, keptHero)
                 _homeRows.value = rows
-                _heroBannerItems.value = keptHero
+                postHero(keptHero)
                 _networkState.value = NetworkState.Online
                 Log.d("KINO_HOME", "Background home refresh complete")
                 // V46: warm the tap resolver for the refreshed hero
@@ -356,6 +402,10 @@ class KinoHomeViewModel : ViewModel() {
             }
         } catch (error: Exception) {
             Log.d("KINO_HOME", "Background home refresh failed: ${error.message}")
+        } finally {
+            synchronized(backgroundRefreshLock) {
+                if (backgroundRefreshJob === currentJob) backgroundRefreshJob = null
+            }
         }
     }
 
@@ -500,8 +550,8 @@ class KinoHomeViewModel : ViewModel() {
 
     /** TMDB returns relative image paths ("/abc.jpg") — the UI needs full urls. */
     private fun MovieResult.withFullImages() = copy(
-        poster_path = poster_path?.let { TMDBApi.IMAGE_BASE_URL + it },
-        backdrop_path = backdrop_path?.let { TMDBApi.BACKDROP_BASE_URL + it }
+        poster_path = poster_path?.let { TMDBApi.IMAGE_ORIGINAL_ROOT + it },
+        backdrop_path = backdrop_path?.let { TMDBApi.IMAGE_ORIGINAL_ROOT + it }
     )
 
     private fun List<MovieResult>.visualsOnly() =
@@ -673,6 +723,60 @@ class KinoHomeViewModel : ViewModel() {
         10766 to "Soap", 10767 to "Talk", 10768 to "War & Politics"
     )
 
+    /** V88: posts the hero and asks TMDB for the runtimes it does not carry yet. */
+    private fun postHero(items: List<HeroBannerItem>) {
+        Log.d("KINO_HOME_LOOP", "elapsedRealtime=${SystemClock.elapsedRealtime()} heroItems source=postHero size=${items.size} firstId=${items.firstOrNull()?.movie?.id}")
+        _heroBannerItems.value = items
+        fillHeroRuntimes(items)
+    }
+
+    /**
+     * V88: the hero deck's DURATION pill (Raj's reference shows
+     * "1h 58min" under the title). TMDB's list endpoints — trending,
+     * discover — carry no runtime; only /{type}/{id} does. One bounded
+     * details call per TMDB hero movie (all six in parallel, 6s each)
+     * fills the runtime in — a movie's runtime, or a series' episode
+     * length. The hero already on screen is patched in place, only while
+     * the same movies are still the ones posted, and the snapshot is
+     * refreshed so the next open has the durations instantly.
+     */
+    private fun fillHeroRuntimes(posted: List<HeroBannerItem>) {
+        val pending = posted.filter { it.runtime == null && it.movie.providerUrl == null }
+        if (pending.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val measured = coroutineScope {
+                pending.map { item ->
+                    async {
+                        runCatching {
+                            val type = item.movie.media_type ?: if (item.movie.title != null) "movie" else "tv"
+                            val details = withTimeoutOrNull(6_000L) {
+                                api.getDetailsEnrichment(type, item.movie.id, TMDBApi.API_KEY)
+                            }
+                            (details?.runtime?.takeIf { it > 0 }
+                                ?: details?.episode_run_time?.firstOrNull { it > 0 })
+                                ?.let { minutes -> item.movie.id to minutes }
+                        }.getOrNull()
+                    }
+                }.mapNotNull { it.await() }
+            }.toMap()
+            if (measured.isEmpty()) return@launch
+            // only the hero that is still on screen gets patched
+            val visible = _heroBannerItems.value
+            if (visible.size != posted.size || visible.map { it.movie.id } != posted.map { it.movie.id }) {
+                return@launch
+            }
+            val filled = visible.map { item ->
+                measured[item.movie.id]?.let { minutes -> item.copy(runtime = minutes) } ?: item
+            }
+            cachedHeroItems = filled
+            Log.d("KINO_HOME_LOOP", "elapsedRealtime=${SystemClock.elapsedRealtime()} heroItems source=runtime patch size=${filled.size} firstId=${filled.firstOrNull()?.movie?.id}")
+            _heroBannerItems.value = filled
+            _homeRows.value.takeIf { it.isNotEmpty() }?.let { rows ->
+                persistHomeSnapshot(rows, filled)
+            }
+        }
+    }
+
     // V80: the TMDB hero is back (V77 form) — year/rating/genre filled for
     // the chips, provider items still pass through (their poster is the
     // art), and the never-blank guarantees V75/V79 added stay.
@@ -692,13 +796,14 @@ class KinoHomeViewModel : ViewModel() {
             movie.providerUrl != null || !movie.backdrop_path.isNullOrBlank()
         }
         return heroPool.take(6).map { movie ->
-            // V50: the hero poster is fetched at FULL-HD+ quality — TMDB
-            // "original" — instead of the w500 every section poster uses.
+            // V87: the hero poster stays at the SAME w500 the section
+            // posters use — the V50 "/original/" swap made the hero load
+            // ~2MB bitmaps whose decode landed mid-scroll and STUTTERED the
+            // whole home (Raj: "when I scroll through the home screen the
+            // scroll isn't smooth"). w500 is ~10x lighter and stays crisp at
+            // the card's 78% width.
             HeroBannerItem(
-                movie = movie.copy(
-                    poster_path = movie.poster_path?.replace("/t/p/w500/", "/t/p/original/"),
-                    backdrop_path = movie.backdrop_path?.replace("/t/p/w1280/", "/t/p/original/")
-                ),
+                movie = movie,
                 backdropUrl = movie.backdrop_path,
                 title = movie.displayTitle(),
                 year = (movie.release_date ?: movie.first_air_date)?.take(4),
@@ -729,6 +834,9 @@ class KinoHomeViewModel : ViewModel() {
 
     private companion object {
         const val CACHE_DURATION = 30 * 60 * 1000L
+        // V88: how long the full home fetch gets to land BEFORE the early
+        // provider-only home is posted (see loadData).
+        const val FULL_HOME_GRACE_MS = 2_000L
         const val HOME_SNAPSHOT_KEY = "kino_home_snapshot"
         @Volatile
         var cachedRows: List<HomeRow>? = null

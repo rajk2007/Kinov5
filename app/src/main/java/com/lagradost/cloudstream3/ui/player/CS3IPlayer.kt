@@ -170,6 +170,16 @@ class CS3IPlayer : IPlayer {
     private var currentWindow: Int = 0
     private var playbackPosition: Long = 0
 
+    // V88: latches the moment the play position reaches the END of the
+    // content (contentDuration). ExoPlayer only reports STATE_ENDED when
+    // the stream itself runs out — a stream whose tail keeps sending
+    // data ran on past its own runtime with a blank picture (Raj: "when
+    // 3 hour 25 minutes and 40 seconds past the runtime was still moving
+    // with blank page instead of showing re-watch icon"). While the latch
+    // is set the player reports IsEnded (the re-watch icon); a restart or
+    // a seek back clears it.
+    private var reachedRealEnd = false
+
     private val subtitleHelper = PlayerSubtitleHelper()
 
     /** If we want to play the audio only in the background when the app is not open */
@@ -296,6 +306,8 @@ class CS3IPlayer : IPlayer {
 
         // release the current exoplayer and cache
         releasePlayer()
+        // V88: a freshly loaded title starts with the real-end latch cleared
+        reachedRealEnd = false
 
         if (link != null) {
             // only video support atm
@@ -877,6 +889,32 @@ class CS3IPlayer : IPlayer {
 
         val duration = exoPlayer?.contentDuration
         if (duration != null && position != null) {
+            // V88: the REAL END of the content. This method is the player's
+            // clock: it runs on every seek, every save, every listed
+            // percentage — and (since V88) once more when a message parked
+            // at contentDuration fires (see onRenderFirst). Reaching the
+            // last second of the runtime now ENDS the title even when the
+            // stream keeps going: the player pauses, the UI gets the
+            // re-watch icon, and a series with autoplay moves on to the
+            // next episode — exactly what a natural end does.
+            if (duration > 0L) {
+                if (position >= duration - 1_000L) {
+                    if (!reachedRealEnd) {
+                        reachedRealEnd = true
+                        exoPlayer?.pause()
+                        event(VideoEndedEvent())
+                        event(
+                            StatusEvent(
+                                wasPlaying = if (isPlaying) CSPlayerLoading.IsPlaying else CSPlayerLoading.IsPaused,
+                                isPlaying = CSPlayerLoading.IsEnded
+                            )
+                        )
+                    }
+                } else if (reachedRealEnd) {
+                    // restarted or seeked away from the end
+                    reachedRealEnd = false
+                }
+            }
             event(
                 PositionEvent(
                     source,
@@ -964,7 +1002,14 @@ class CS3IPlayer : IPlayer {
 
                     CSPlayerEvent.SeekBack -> seekTime(-seekActionTime, source)
 
-                    CSPlayerEvent.Restart -> seekTo(0, source)
+                    CSPlayerEvent.Restart -> {
+                        // V88: re-watching from the real-end state clears the
+                        // latch and starts the title from the beginning
+                        val wasAtEnd = reachedRealEnd
+                        reachedRealEnd = false
+                        seekTo(0, source)
+                        if (wasAtEnd) play()
+                    }
 
                     CSPlayerEvent.NextEpisode -> event(
                         EpisodeSeekEvent(
@@ -1467,9 +1512,13 @@ class CS3IPlayer : IPlayer {
                             StatusEvent(
                                 wasPlaying = if (isPlaying) CSPlayerLoading.IsPlaying else CSPlayerLoading.IsPaused,
                                 isPlaying =
-                                    when (playbackState) {
-                                        Player.STATE_ENDED -> CSPlayerLoading.IsEnded
-                                        Player.STATE_BUFFERING -> CSPlayerLoading.IsBuffering
+                                    when {
+                                        // V88: once the real end was reached the player STAYS on
+                                        // the ended state (re-watch icon) until a restart or a
+                                        // seek back clears the latch
+                                        reachedRealEnd -> CSPlayerLoading.IsEnded
+                                        playbackState == Player.STATE_ENDED -> CSPlayerLoading.IsEnded
+                                        playbackState == Player.STATE_BUFFERING -> CSPlayerLoading.IsBuffering
                                         else -> if (exo.isPlaying) CSPlayerLoading.IsPlaying else CSPlayerLoading.IsPaused
                                     }
                             )
@@ -1493,7 +1542,8 @@ class CS3IPlayer : IPlayer {
                             }
 
                             Player.STATE_ENDED -> {
-                                event(VideoEndedEvent())
+                                // V88: the real-end latch already reported it — never twice
+                                if (!reachedRealEnd) event(VideoEndedEvent())
                             }
 
                             Player.STATE_BUFFERING -> {
@@ -1654,6 +1704,21 @@ class CS3IPlayer : IPlayer {
                         .setLooper(Looper.getMainLooper())
                         .setPosition(contentDuration * percentage / 100)
                         //   .setPayload(customPayloadData)
+                        .setDeleteAfterDelivery(false)
+                        .send()
+                }
+                // V88: one more clock tick parked at the very END of the
+                // content. It fires updatedTime() when the play position
+                // reaches the runtime — whether or not the stream ends
+                // there — so the real end is detected and the title stops
+                // on the re-watch icon instead of running on with a blank
+                // picture. Live streams (no duration) get no message.
+                if (contentDuration > 0L) {
+                    createMessage { _, _ ->
+                        updatedTime()
+                    }
+                        .setLooper(Looper.getMainLooper())
+                        .setPosition(contentDuration)
                         .setDeleteAfterDelivery(false)
                         .send()
                 }

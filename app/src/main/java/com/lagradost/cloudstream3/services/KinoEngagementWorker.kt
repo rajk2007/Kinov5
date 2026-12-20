@@ -3,6 +3,7 @@ package com.lagradost.cloudstream3.services
 import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.PendingIntentCompat
 import androidx.work.Constraints
@@ -14,6 +15,7 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.lagradost.cloudstream3.MainActivity
 import com.lagradost.cloudstream3.R
+import com.rajk2007.kino.debug.KinoLifecycleLog
 import com.lagradost.cloudstream3.api.TMDBApi
 import com.lagradost.cloudstream3.mvvm.logError
 import com.lagradost.cloudstream3.utils.AppContextUtils.createNotificationChannel
@@ -122,6 +124,8 @@ class KinoEngagementWorker(context: Context, workerParams: WorkerParameters) :
         context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
 
     override suspend fun doWork(): Result {
+        KinoLifecycleLog.log("KinoEngagementWorker.doWork", "entry id=$id attempt=$runAttemptCount")
+        Log.i("KinoWorker", "doWork entry id=$id attempt=$runAttemptCount")
         try {
             val now = Calendar.getInstance()
             val hour = now.get(Calendar.HOUR_OF_DAY)
@@ -234,6 +238,9 @@ class KinoEngagementWorker(context: Context, workerParams: WorkerParameters) :
                 logError(t2)
             }
             return Result.success()
+        } finally {
+            KinoLifecycleLog.log("KinoEngagementWorker.doWork", "exit id=$id attempt=$runAttemptCount")
+            Log.i("KinoWorker", "doWork exit id=$id attempt=$runAttemptCount")
         }
     }
 }

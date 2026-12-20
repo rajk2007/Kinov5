@@ -14,6 +14,7 @@ import com.lagradost.cloudstream3.CloudStreamApp.Companion.getActivity
 import com.lagradost.cloudstream3.CommonActivity.showToast
 import com.lagradost.cloudstream3.R
 import com.lagradost.cloudstream3.mvvm.logError
+import com.rajk2007.kino.debug.KinoLifecycleLog
 import com.lagradost.cloudstream3.plugins.PLUGINS_KEY
 import com.lagradost.cloudstream3.plugins.PLUGINS_KEY_LOCAL
 import com.lagradost.cloudstream3.syncproviders.AccountManager
@@ -266,7 +267,10 @@ object BackupUtils {
                                 restoreSettings = true,
                                 restoreDataStore = true
                             )
-                            activity.runOnUiThread { activity.recreate() }
+                            activity.runOnUiThread {
+                                KinoLifecycleLog.log("BackupUtils.restore", "calling Activity.recreate() after restore")
+                                activity.recreate()
+                            }
                         } catch (e: Exception) {
                             logError(e)
                             main { // smth can fail in .format

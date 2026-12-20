@@ -6,6 +6,9 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.MediaExtractor
@@ -24,6 +27,8 @@ import com.lagradost.cloudstream3.R
 import com.lagradost.cloudstream3.USER_AGENT
 import com.lagradost.cloudstream3.SubtitleFile
 import com.lagradost.cloudstream3.ui.APIRepository
+import com.lagradost.cloudstream3.ui.player.merge.SourceGroups
+import com.lagradost.cloudstream3.ui.result.languageKey
 import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.ExtractorLinkType
 import com.lagradost.cloudstream3.utils.parseHlsAudioBandwidth
@@ -48,6 +53,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.io.FileOutputStream
+import java.io.BufferedOutputStream
+import java.io.RandomAccessFile
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.SocketTimeoutException
@@ -84,6 +91,9 @@ data class DirectDownloadItem(
     val episode: Int? = null,
     val referer: String = "",
     val headers: Map<String, String> = emptyMap(),
+    // V89: the exact HLS variant row the user tapped (null for Auto)
+    val variantUrl: String? = null,
+    val pausedByUser: Boolean = false,
 )
 
 enum class DirectDownloadStatus { PENDING, DOWNLOADING, PAUSED, COMPLETED, FAILED }
@@ -93,6 +103,20 @@ fun isUnsupportedDirectDownload(link: ExtractorLink, url: String = link.url): Bo
 
 /** Removes probe-only URL fragments before a URL is used for an HTTP request. */
 fun cleanDownloadUrl(url: String): String = url.substringBefore("#")
+
+/** V89: a nominal height for a variant the manifest describes only by its
+ *  bitrate. A picked height ("720p") must still choose a variant when
+ *  neither the manifest nor the URL names one — an H.264 ladder steps
+ *  roughly 360p under 0.9 Mbps, 480p under 2 Mbps, 720p under 4.5 Mbps,
+ *  1080p under 8 Mbps and 2160p above. */
+private fun bandwidthNominalHeight(bandwidth: Int?): Int? = when {
+    bandwidth == null || bandwidth <= 0 -> null
+    bandwidth >= 8_000_000 -> 2160
+    bandwidth >= 4_500_000 -> 1080
+    bandwidth >= 2_000_000 -> 720
+    bandwidth >= 900_000 -> 480
+    else -> 360
+}
 
 private fun isNetworkError(error: Throwable): Boolean {
     val t = error::class.qualifiedName.orEmpty().lowercase()
@@ -141,18 +165,28 @@ object DirectDownloadManager {
     private const val MAX_RETRIES = 5
     private const val MAX_RESOLVE_RETRIES = 2
     private const val AUDIO_PHASE_TIMEOUT_MS = 90_000L
+    // V89: the audio phase is retried this many times; its deadline is at
+    // least AUDIO_PHASE_TIMEOUT_MS and grows with the segment count
+    // (AUDIO_SEGMENT_MS per segment), never past AUDIO_PHASE_MAX_MS.
+    private const val MAX_AUDIO_ATTEMPTS = 3
+    private const val AUDIO_SEGMENT_MS = 2_000L
+    private const val AUDIO_PHASE_MAX_MS = 600_000L
     private const val MIN_VALID_VIDEO_BYTES = 1024L * 1024L // 1 MiB minimum for valid video
 
     private val _activeDownloads = MutableStateFlow<Map<String, DirectDownloadItem>>(emptyMap())
     val activeDownloads: StateFlow<Map<String, DirectDownloadItem>> = _activeDownloads.asStateFlow()
 
     private val downloadJobs = ConcurrentHashMap<String, Job>()
+    // V90: why a download was handed back to startDownload as "refused —
+    // get a fresh link" (401/403/404, or an answer that is not the video)
+    private val pendingRetryReason = ConcurrentHashMap<String, String>()
     private val activeConnections = ConcurrentHashMap<String, MutableSet<HttpURLConnection>>()
     private val posterCache = ConcurrentHashMap<String, Bitmap>()
     private val downloadScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var appContext: Context? = null
     private var hasLoadedPersistedDownloads = false
     private var lastPersistAt = 0L
+    private var networkCallbackRegistered = false
 
     /** Toasts may be requested by the IO download scope, so always post them to Main. */
     private fun showToastSafe(context: Context, message: String, duration: Int = Toast.LENGTH_LONG) {
@@ -167,6 +201,7 @@ object DirectDownloadManager {
             loadPersistedDownloads()
             hasLoadedPersistedDownloads = true
         }
+        registerNetworkCallback()
         createNotificationChannel()
     }
 
@@ -260,12 +295,14 @@ object DirectDownloadManager {
             totalBytes = estimatedSizeBytes,
             referer = downloadLink.referer,
             headers = downloadLink.headers,
+            variantUrl = downloadLink.extractorData?.trim()?.takeIf { it.startsWith("http", ignoreCase = true) },
         )
         _activeDownloads.value = _activeDownloads.value + (downloadId to item)
         persistDownloads(force = true)
         downloadJobs[downloadId] = downloadScope.launch {
             var currentLink = downloadLink
             var resolveAttempt = 0
+            pendingRetryReason.remove(downloadId)
             while (currentCoroutineContext().isActive) {
                 val contentType = if (!isHls(currentLink) && !isDash(currentLink)) {
                     checkContentType(currentLink)
@@ -313,11 +350,42 @@ object DirectDownloadManager {
                         executeDownload(context.applicationContext, downloadId, currentLink)
                     }
                 }
-                if (result) return@launch
-                if (result || reResolveLink == null || resolveAttempt >= MAX_RESOLVE_RETRIES) return@launch
+                if (result) {
+                    pendingRetryReason.remove(downloadId)
+                    return@launch
+                }
+                // V90: result == false means the link was refused as expired or
+                // private (401/403/404) or did not answer with the video, and the
+                // item was deliberately left un-marked so a fresh link could be
+                // fetched first. Without a way to get one — or once the
+                // attempts are used up — this used to return in silence, and
+                // the download sat on "downloading" forever (Raj: "please fix
+                // the download, we tried multiple times but it's still
+                // same"). It is now marked Failed with the reason, so the
+                // Retry button shows and the reason can be read.
+                val resolver: (suspend () -> ExtractorLink?)? = reResolveLink
+                    ?: if (dataUrl.isNullOrBlank()) {
+                        null
+                    } else {
+                        { freshDownloadLink(dataUrl, apiName, currentLink) }
+                    }
+                if (resolver == null || resolveAttempt >= MAX_RESOLVE_RETRIES) {
+                    val reason = pendingRetryReason.remove(downloadId)
+                        ?: "The link was refused (expired or private)."
+                    val message = "$reason No working link could be found. Open the title and start the download again."
+                    Log.e(TAG, "No fresh link for ${item.title}; failing: $message")
+                    updateItem(downloadId) {
+                        it.copy(
+                            status = DirectDownloadStatus.FAILED,
+                            error = message,
+                        )
+                    }
+                    showFailedNotification(downloadId, message)
+                    return@launch
+                }
                 resolveAttempt++
                 Log.e("DL_404", "🔄 Attempting re-resolve (attempt $resolveAttempt/$MAX_RESOLVE_RETRIES)")
-                val freshLink = reResolveLink() ?: run {
+                val freshLink = resolver() ?: run {
                     Log.e("DL_404", "❌ Re-resolve returned null")
                     updateItem(downloadId) { it.copy(status = DirectDownloadStatus.FAILED, error = "Could not refresh download link. Please try again.") }
                     showFailedNotification(downloadId, "Could not refresh download link. Please try again.")
@@ -325,6 +393,7 @@ object DirectDownloadManager {
                 }
                 Log.e("DL_404", "✅ Got fresh link: ${freshLink.url.take(150)}")
                 currentLink = freshLink
+                pendingRetryReason.remove(downloadId)
                 updateItem(downloadId) {
                     it.copy(
                         url = cleanDownloadUrl(freshLink.url),
@@ -425,7 +494,7 @@ object DirectDownloadManager {
         val connection = URL(url).openConnection() as HttpURLConnection
         return try {
             connection.connectTimeout = 15_000
-            connection.readTimeout = 30_000
+            connection.readTimeout = 60_000
             connection.requestMethod = "GET"
             connection.setRequestProperty("User-Agent", USER_AGENT)
             headers.forEach { (key, value) -> connection.setRequestProperty(key, value) }
@@ -510,6 +579,76 @@ object DirectDownloadManager {
         }
     }
 
+    /**
+     * V90: a FRESH link for a download whose link was refused. The links the
+     * Download Options sheet shows can be minutes old — they are resolved
+     * when the title page opens and kept for the whole app session — so a
+     * refused link needs NEW links from the provider, not the same URL
+     * again (Raj: "please fix the download, we tried multiple times but
+     * it's still same"). The episode's links are resolved once more; only
+     * links of the language that was chosen are considered, and one from
+     * ANOTHER server is preferred, in Kino's server order (Kino V1, then
+     * V2, then the rest), the same quality first. When only the failed
+     * server answers, its link is used as long as its URL really changed.
+     * Null when nothing new could be resolved.
+     */
+    private suspend fun freshDownloadLink(dataUrl: String, apiName: String, failed: ExtractorLink): ExtractorLink? {
+        val api = APIHolder.getApiFromNameNull(apiName) ?: return null
+        val resolved = mutableListOf<ExtractorLink>()
+        runCatching {
+            APIRepository(api).loadLinks(
+                data = dataUrl,
+                isCasting = false,
+                subtitleCallback = { },
+                callback = { candidate -> resolved += candidate },
+            )
+        }.onFailure { Log.w(TAG, "Could not resolve fresh links: ${it.message}") }
+        val failedServer = SourceGroups.serverToken(failed.name, failed.url)
+        val failedLanguage = failed.languageKey()
+        // only links of the chosen language, with a URL that is really new
+        val fresh = resolved
+            .filter {
+                it.type != ExtractorLinkType.TORRENT && it.type != ExtractorLinkType.MAGNET &&
+                    it.url != failed.url && it.languageKey() == failedLanguage
+            }
+            .distinctBy { it.url }
+        if (fresh.isEmpty()) return null
+        fun serverOf(candidate: ExtractorLink): String = SourceGroups.serverToken(candidate.name, candidate.url)
+        data class LinkRank(val server: Int, val quality: Int) : Comparable<LinkRank> {
+            override fun compareTo(other: LinkRank): Int = compareValuesBy(this, other, LinkRank::server, LinkRank::quality)
+        }
+        fun rank(candidate: ExtractorLink): LinkRank = LinkRank(
+            SourceGroups.serverTier(serverOf(candidate)),
+            if (candidate.quality == failed.quality) 0 else 1,
+        )
+        return fresh.filter { serverOf(it) != failedServer }.minByOrNull { rank(it) }
+            ?: fresh.minByOrNull { rank(it) }
+    }
+
+    private fun isInternetUp(): Boolean {
+        val context = appContext ?: return false
+        val manager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
+        val network = manager.activeNetwork ?: return false
+        val caps = manager.getNetworkCapabilities(network) ?: return false
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+    }
+
+    private fun registerNetworkCallback() {
+        if (networkCallbackRegistered) return
+        val manager = appContext?.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        runCatching {
+            manager.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    _activeDownloads.value.values.filter { it.status == DirectDownloadStatus.PAUSED && !it.pausedByUser && it.error?.contains("Network connection lost") == true }.forEach { item ->
+                        Log.e(TAG, "auto-resumed id=${item.id} on network available")
+                        resumeDownload(item.id)
+                    }
+                }
+            })
+            networkCallbackRegistered = true
+        }.onFailure { Log.w(TAG, "Could not register download network callback", it) }
+    }
+
     fun pauseDownload(downloadId: String) {
         Log.d(TAG, "Pausing download without deleting partial data: $downloadId")
         // Disconnect first so a blocking read wakes up promptly; cancellation then preserves
@@ -518,7 +657,7 @@ object DirectDownloadManager {
             runCatching { connection.disconnect() }
         }
         downloadJobs.remove(downloadId)?.cancel()
-        updateItem(downloadId) { it.copy(status = DirectDownloadStatus.PAUSED, speed = "", eta = "") }
+        updateItem(downloadId) { it.copy(status = DirectDownloadStatus.PAUSED, speed = "", eta = "", pausedByUser = true, error = null) }
         persistDownloads(force = true)
         updateDownloadNotification(downloadId)
     }
@@ -555,10 +694,11 @@ object DirectDownloadManager {
             referer = item.referer,
             quality = 0,
             headers = item.headers,
+            extractorData = item.variantUrl,
             type = if (isHlsUrl(item.url)) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO,
         )
         Log.e(TAG, "Resume link created: referer=${link.referer.isNotBlank()}, headers=${link.headers.keys}, type=${link.type}")
-        updateItem(downloadId) { it.copy(status = DirectDownloadStatus.DOWNLOADING, error = null, speed = "", eta = "") }
+        updateItem(downloadId) { it.copy(status = DirectDownloadStatus.DOWNLOADING, error = null, speed = "", eta = "", pausedByUser = false) }
         persistDownloads(force = true)
         updateDownloadNotification(downloadId)
         val job = downloadScope.launch {
@@ -608,6 +748,38 @@ object DirectDownloadManager {
         _activeDownloads.value = _activeDownloads.value - downloadId
         persistDownloads(force = true)
         cancelNotification(downloadId, context)
+    }
+
+    private suspend fun downloadDirectSegmented(downloadId: String, link: ExtractorLink, tempFile: File, totalBytes: Long): Boolean = coroutineScope {
+        val chunkSize = 8L * 1024L * 1024L
+        val chunks = (0 until totalBytes step chunkSize).map { start -> start until minOf(totalBytes, start + chunkSize) }
+        val gate = java.util.concurrent.Semaphore(6)
+        RandomAccessFile(tempFile, "rw").use { it.setLength(totalBytes) }
+        val completed = AtomicLong(0L)
+        Log.e("TURBO", "id=$downloadId mode=segmented ranges=6 total=$totalBytes")
+        chunks.map { range -> async(Dispatchers.IO) {
+            gate.acquire()
+            try {
+                var last: Throwable? = null
+                repeat(3) { attempt ->
+                    try {
+                        val connection = (URL(link.url).openConnection() as HttpURLConnection).apply {
+                            connectTimeout = 15_000; readTimeout = 60_000; instanceFollowRedirects = true
+                            requestHeaders(link).forEach { (key, value) -> setRequestProperty(key, value) }
+                            setRequestProperty("Range", "bytes=${range.first}-${range.last}")
+                        }
+                        try {
+                            require(connection.responseCode == HttpURLConnection.HTTP_PARTIAL) { "Range request returned ${connection.responseCode}" }
+                            val buffer = ByteArray(256 * 1024); var offset = range.first.toLong()
+                            connection.inputStream.use { input -> RandomAccessFile(tempFile, "rw").use { output -> output.seek(offset); while (true) { val count=input.read(buffer); if (count < 0) break; output.write(buffer,0,count); offset += count; val done=completed.addAndGet(count.toLong()); if (done == totalBytes || done % (4L*1024*1024) < count) updateItem(downloadId) { it.copy(downloadedBytes=done,totalBytes=totalBytes,progress=(done*100/totalBytes).toInt()) } } } }
+                            return@async
+                        } finally { connection.disconnect() }
+                    } catch (error: Throwable) { last=error; if (attempt < 2) delay(1000L * (attempt + 1)) }
+                }
+                throw IOException("Segment ${range.first}-${range.last} failed", last)
+            } finally { gate.release() }
+        } }.awaitAll()
+        true
     }
 
     private suspend fun executeDownload(context: Context, downloadId: String, link: ExtractorLink): Boolean {
@@ -677,24 +849,68 @@ object DirectDownloadManager {
                     }
                     val contentType = connection.contentType.orEmpty()
                     val responseLength = connection.contentLengthLong
-                    if (responseLength in 1 until MIN_VALID_VIDEO_BYTES) {
+                    // V89: a tiny body is SNIFFED before it is refused (Raj:
+                    // "Download Failed - Server reports only 3.4 KB.
+                    // Refusing to save a non-video response."). An HLS master
+                    // playlist is only a few KB, and one whose URL carries no
+                    // ".m3u8" and whose server answers the HEAD probe with no
+                    // type reaches this direct path. The old size guard threw
+                    // BEFORE the content-type check below could hand the
+                    // playlist to the HLS or DASH downloader. A resumed file's
+                    // last range is small too, so the guard only applies to a
+                    // whole-file response.
+                    if (existingBytes <= 0L && responseLength in 1 until MIN_VALID_VIDEO_BYTES) {
+                        connection.inputStream.use { input ->
+                            FileOutputStream(tempFile, false).use { output -> input.copyTo(output) }
+                        }
                         connection.disconnect()
-                        throw IOException(
-                            "Server reports only ${formatFileSize(responseLength)}. " +
-                                "Refusing to save a non-video response."
+                        val manifestType = detectManifestType(tempFile)
+                        tempFile.delete()
+                        if (manifestType != null) {
+                            Log.e(TAG, "Direct response is a ${manifestType.name} manifest (${formatFileSize(responseLength)}); retrying through its segment downloader")
+                            return if (manifestType == ManifestType.HLS) {
+                                downloadHlsVideo(context, downloadId, link, item)
+                            } else {
+                                downloadDashVideo(context, downloadId, link, item)
+                            }
+                        }
+                        // V90: a small answer that is not a playlist is an expired
+                        // or refused link, not a broken download — it is handed
+                        // back for a FRESH link (another server first) instead of
+                        // failing the download at once.
+                        throw ExpiredLinkException(
+                            "Server sent only ${formatFileSize(responseLength)} instead of the video. The link has most likely expired."
                         )
                     }
                     if (!isVideoResponse(contentType, connection.url.toString())) {
-                        connection.disconnect()
-                        if (isHlsContentType(contentType)) {
-                            Log.e(TAG, "Direct response is an HLS manifest; retrying through the HLS downloader")
-                            return downloadHlsVideo(context, downloadId, link, item)
+                        // V90: a server that answers 200 with a real file but an
+                        // unhelpful type ("application/octet-stream",
+                        // "binary/octet-stream", "application/x-…") on a link
+                        // the provider has already verified as a video IS the
+                        // video. Only an answer that names itself as a page,
+                        // text, a picture, a playlist or a DASH manifest is
+                        // refused or re-routed; a small body was sniffed above.
+                        val namesItselfAsNotVideo = contentType.startsWith("text/", ignoreCase = true) ||
+                            contentType.contains("html", ignoreCase = true) ||
+                            contentType.contains("json", ignoreCase = true) ||
+                            contentType.startsWith("image/", ignoreCase = true)
+                        val unhelpfulType = !namesItselfAsNotVideo &&
+                            !isHlsContentType(contentType) &&
+                            !isDashContentType(contentType) &&
+                            (responseLength >= MIN_VALID_VIDEO_BYTES || responseLength < 0L)
+                        if (!unhelpfulType) {
+                            connection.disconnect()
+                            if (isHlsContentType(contentType)) {
+                                Log.e(TAG, "Direct response is an HLS manifest; retrying through the HLS downloader")
+                                return downloadHlsVideo(context, downloadId, link, item)
+                            }
+                            if (isDashContentType(contentType)) {
+                                Log.e(TAG, "Direct response is a DASH/XML manifest; retrying through the DASH downloader")
+                                return downloadDashVideo(context, downloadId, link, item)
+                            }
+                            throw IOException("Server returned '${contentType.take(60)}', not a video. The link is likely expired or requires different headers.")
                         }
-                        if (isDashContentType(contentType)) {
-                            Log.e(TAG, "Direct response is a DASH/XML manifest; retrying through the DASH downloader")
-                            return downloadDashVideo(context, downloadId, link, item)
-                        }
-                        throw IOException("Server returned '${contentType.take(60)}', not a video. The link is likely expired or requires different headers.")
+                        Log.w(TAG, "Content type '${contentType.take(40)}' does not name the video; the ${responseLength}-byte answer is downloaded as the video")
                     }
                     val append = when {
                         existingBytes <= 0L -> false
@@ -721,6 +937,15 @@ object DirectDownloadManager {
                             ?: connection.contentLengthLong.takeIf { it > 0L }?.let { startingBytes + it }
                     }
                     val totalBytes = authoritativeTotalBytes ?: item.totalBytes
+                    if (existingBytes == 0L && responseCode == HttpURLConnection.HTTP_OK && totalBytes > 32L * 1024L * 1024L && connection.getHeaderField("Accept-Ranges").equals("bytes", true)) {
+                        connection.disconnect()
+                        downloadDirectSegmented(downloadId, link, tempFile, totalBytes)
+                        if (!currentCoroutineContext().isActive) throw CancellationException()
+                        finalizeDownload(downloadId, outputFile, tempFile)
+                        showCompletedNotification(downloadId)
+                        return true
+                    }
+                    Log.e("TURBO", "id=$downloadId mode=single")
                     updateItem(downloadId) {
                         it.copy(
                             status = DirectDownloadStatus.DOWNLOADING,
@@ -733,8 +958,8 @@ object DirectDownloadManager {
                     var lastUpdate = System.currentTimeMillis()
                     val startTime = lastUpdate
                     connection.inputStream.use { input ->
-                        FileOutputStream(tempFile, append).use { output ->
-                            val buffer = ByteArray(64 * 1024)
+                        BufferedOutputStream(FileOutputStream(tempFile, append), 256 * 1024).use { output ->
+                            val buffer = ByteArray(256 * 1024)
                             while (currentCoroutineContext().isActive) {
                                 val count = input.read(buffer)
                                 if (count == -1) break
@@ -778,6 +1003,10 @@ object DirectDownloadManager {
                     if (attempt >= MAX_RETRIES) throw IOException("Download timed out after $MAX_RETRIES attempts.", error)
                     delay(2_000L * attempt)
                 } catch (error: IOException) {
+                    // V90: an expired or refused link is not retried on the same
+                    // URL five times over — only a fresh link can fix it, so it
+                    // goes back to startDownload at once
+                    if (error is ExpiredLinkException || isRetryableExpiry(error)) throw error
                     attempt++
                     if (attempt >= MAX_RETRIES) throw error
                     delay(2_000L * attempt)
@@ -796,7 +1025,9 @@ throw IOException("Download failed after $MAX_RETRIES attempts.")
         } catch (error: Exception) {
             // Return retryable HTTP expiry/auth failures to startDownload so it can
             // obtain a fresh signed URL before marking the item failed.
-            val retryable = error.message?.contains(Regex("\\b(401|403|404)\\b")) == true
+            val retryable = error is ExpiredLinkException ||
+                error.message?.contains(Regex("\\b(401|403|404)\\b")) == true
+            if (retryable) pendingRetryReason[downloadId] = readableDownloadError(error)
             if (!retryable) {
                 Log.e(TAG, "Download failed: ${item.title}", error)
                 updateItem(downloadId) { it.copy(status = DirectDownloadStatus.FAILED, error = error.message) }
@@ -885,7 +1116,16 @@ throw IOException("Download failed after $MAX_RETRIES attempts.")
                 }
                 val variants = parseHlsVariants(playlist, playlistUrl)
                 require(variants.isNotEmpty()) { "No playable HLS variants were found." }
-                val selected = if (item.selectedHeight > 0) {
+                // V89: the row the user tapped wins when it named one of this
+                // master's own variants (its URL rides in the item's
+                // variantUrl / the link's extractorData) — a variant the
+                // manifest describes only by bandwidth has no height to pick
+                // by. Otherwise the height pick below is used exactly as
+                // before.
+                val tappedVariantUrl = item.variantUrl
+                    ?: link.extractorData?.trim()?.takeIf { it.startsWith("http", ignoreCase = true) }
+                val selected = variants.firstOrNull { it.url == tappedVariantUrl }
+                    ?: if (item.selectedHeight > 0) {
                     variants.filter { (it.height ?: 0) <= item.selectedHeight }.maxByOrNull { it.height ?: 0 }
                         ?: variants.maxByOrNull { it.height ?: it.bandwidth ?: 0 }
                 } else variants.maxByOrNull { it.height ?: it.bandwidth ?: 0 }
@@ -1029,9 +1269,16 @@ throw IOException("Download failed after $MAX_RETRIES attempts.")
                     validateFirstSegment = true,
                 ).also {
                     if (!currentCoroutineContext().isActive) throw CancellationException()
+                    // V92: downloadSegmentsParallel already re-fetched every
+                    // missing segment and paused on a dead network, so a gap
+                    // that is still here after it means the link itself is
+                    // dead — ExpiredLinkException hands the download back
+                    // for a FRESH link.
                     require(segments.indices.all { index ->
                         File(resolvedSegmentDir, "segment_$index$segmentExtension").let { it.isFile && it.length() > 0L }
-                    }) { "One or more HLS segments failed to download." }
+                    }) {
+                        "HLS segments are still missing after the retry pass; the link has most likely expired."
+                    }
                 }
             } catch (error: Exception) {
                 DownloadLog.phase("video-failed: ${error.javaClass.simpleName}: ${error.message}")
@@ -1068,7 +1315,22 @@ throw IOException("Download failed after $MAX_RETRIES attempts.")
             } else {
                 val rendition = selectedAudio!!
                 DownloadLog.phase("audio-start: hasAudioRendition=true")
-                HlsCompletionGuard.bestEffort(DownloadLog.HLS_AUDIO, AUDIO_PHASE_TIMEOUT_MS) {
+                // V89: the audio track is no longer a fixed 90-second "best
+                // effort" that quietly completed a silent file (Raj: "it
+                // downloaded but when I played that it doesn't have audio").
+                // The deadline now grows with the number of audio segments,
+                // and the phase is retried: segments already on disk are
+                // skipped, so a retry only fetches what is missing.
+                val audioDeadlineMs = maxOf(AUDIO_PHASE_TIMEOUT_MS, minOf(audioSegmentCount * AUDIO_SEGMENT_MS, AUDIO_PHASE_MAX_MS))
+                var audioDone = false
+                var audioAttempt = 0
+                while (!audioDone && audioAttempt < MAX_AUDIO_ATTEMPTS && currentCoroutineContext().isActive) {
+                audioAttempt++
+                if (audioAttempt > 1) {
+                    delay(3_000L * audioAttempt)
+                    DownloadLog.phase("audio-retry: attempt=$audioAttempt/$MAX_AUDIO_ATTEMPTS segments=$audioSegmentCount")
+                }
+                audioDone = HlsCompletionGuard.bestEffort(DownloadLog.HLS_AUDIO, audioDeadlineMs) {
                     val audioHeaders = headers + rendition.headers
                         val audioResponse = requestHls(rendition.uri, audioHeaders, downloadId)
                         val audioPlaylist = String(audioResponse.body, Charsets.UTF_8)
@@ -1124,15 +1386,25 @@ throw IOException("Download failed after $MAX_RETRIES attempts.")
                         combinedDownloadedBytes += audioBytes
                         Log.e("HLS_PHASE", "audio_done bytes=$audioBytes")
                 }
-                .also { ok ->
-                    DownloadLog.phase("audio-done: ok=$ok")
-                    if (!ok) {
-                        audioPlaylistFile?.delete()
-                        audioMasterFile?.delete()
-                        audioTempFile?.delete()
-                        audioTempFile?.let { File("${it.absolutePath}.segments").deleteRecursively() }
-                    }
+                Log.e("HLS_AUDIO", "audio attempt=$audioAttempt/$MAX_AUDIO_ATTEMPTS ok=$audioDone deadlineMs=$audioDeadlineMs segments=$audioSegmentCount")
                 }
+                if (!audioDone) {
+                    audioPlaylistFile?.delete()
+                    audioMasterFile?.delete()
+                    audioTempFile?.delete()
+                    audioTempFile?.let { File("${it.absolutePath}.segments").deleteRecursively() }
+                    // V89: a download without its audio track is a FAILED
+                    // download, not a completed silent file. The finished
+                    // video segments stay on disk, so Retry only fetches the
+                    // audio again.
+                    val audioError = "The audio track could not be downloaded ($MAX_AUDIO_ATTEMPTS attempts), so the video would be silent. Tap Retry - the finished video parts are kept and only the audio is fetched again."
+                    Log.e("HLS_AUDIO", "giving up: $audioError")
+                    updateItem(downloadId) { it.copy(status = DirectDownloadStatus.FAILED, error = audioError, speed = "", eta = "") }
+                    persistDownloads(force = true)
+                    showFailedNotification(downloadId, audioError)
+                    return true
+                }
+                audioDone
             }
             resolvedTempFile.delete()
             updateItem(downloadId) {
@@ -1172,7 +1444,7 @@ throw IOException("Download failed after $MAX_RETRIES attempts.")
             return true
         } catch (error: Exception) {
             tempFile?.delete()
-            if (isNetworkError(error) && downloadJobs[downloadId] != null) {
+            if (isNetworkError(error) && !isInternetUp() && downloadJobs[downloadId] != null) {
                 updateItem(downloadId) { it.copy(status = DirectDownloadStatus.PAUSED, speed = "", eta = "", error = "Network connection lost — download paused. Tap resume when you’re back online.") }
                 persistDownloads(force = true)
                 return true
@@ -1184,7 +1456,12 @@ throw IOException("Download failed after $MAX_RETRIES attempts.")
             File(getDownloadDir(context), "${sanitizeFileName(item.fileName)}.audio.part").delete()
             File(getDownloadDir(context), "${sanitizeFileName(item.fileName)}.audio.part.segments").deleteRecursively()
             Log.e("HLS_FIX", "HLS download failed: ${error.message}", error)
-            if (isRetryableExpiry(error)) {
+            // V92: ExpiredLinkException (a segment that survived the retry
+            // pass) is an expiry too — it goes back for a fresh link, with
+            // its reason recorded.
+            val hlsExpired = error is ExpiredLinkException || isRetryableExpiry(error)
+            if (hlsExpired) pendingRetryReason[downloadId] = readableDownloadError(error)
+            if (hlsExpired) {
                 Log.e("DL_404", "❌ HLS request failed with an expired/authenticated URL", error)
                 return false
             }
@@ -1333,6 +1610,84 @@ throw IOException("Download failed after $MAX_RETRIES attempts.")
                 }
             }
 
+        // V92 (Raj: "Download Failed — One or more HLS segments failed to
+        // download"): a segment that exhausted its 3 inline attempts used to
+        // be dropped SILENTLY, the loop finished, and the caller's
+        // completeness check then failed the whole download with no retry,
+        // no fresh link and no reason. The missing segments are now
+        // re-fetched here, one at a time with a growing backoff:
+        //  - the network is gone (networkFailure was set) -> the download
+        //    is PAUSED, segments kept, "Tap resume when you're back online"
+        //    — exactly like the audio phase above;
+        //  - a segment that keeps failing is an expired or refused link ->
+        //    ExpiredLinkException, which startDownload answers with a
+        //    FRESH link (another server first) and a re-run that skips the
+        //    segments already on disk;
+        //  - only a fresh link that still cannot be resolved ends FAILED
+        //    with a readable reason.
+        if (segmentUrls.indices.any { index -> segmentFile(index).let { !it.isFile || it.length() <= 0L } }) {
+            networkFailure.get()?.let { dead ->
+                if (downloadJobs[downloadId] != null) {
+                    updateItem(downloadId) {
+                        it.copy(
+                            status = DirectDownloadStatus.PAUSED,
+                            speed = "",
+                            eta = "",
+                            error = "Network connection lost — download paused. Tap resume when you're back online.",
+                        )
+                    }
+                    persistDownloads(force = true)
+                    throw CancellationException("paused: network lost during segments")
+                }
+            }
+            val missing = segmentUrls.indices.filter { index ->
+                segmentFile(index).let { !it.isFile || it.length() <= 0L }
+            }
+            Log.e(TAG, "HLS_STEP=segment_retry missing=${missing.size}/${segmentUrls.size}")
+            missing.forEach { index ->
+                var waited = 0L
+                while (currentCoroutineContext().isActive) {
+                    val existing = segmentFile(index)
+                    if (existing.isFile && existing.length() > 0L) break
+                    try {
+                        val bytes = requestHls(segmentUrls[index], headers, downloadId).body
+                        if (bytes.isNotEmpty()) {
+                            writeHlsFile(existing, bytes, "HLS_STEP=write_segment")
+                            completed.incrementAndGet()
+                            totalBytes.addAndGet(bytes.size.toLong())
+                            break
+                        }
+                    } catch (e: Exception) {
+                        if (e is CancellationException) throw e
+                        Log.e(TAG, "HLS_STEP=segment_retry_failed index=${index + 1} ${e::class.simpleName}: ${e.message}")
+                        if (isNetworkError(e)) networkFailure.compareAndSet(null, e)
+                    }
+                    waited += 4_000L
+                    if (waited >= 20_000L) break
+                    delay(4_000L)
+                }
+            }
+            val stillMissing = segmentUrls.indices.count { index ->
+                segmentFile(index).let { !it.isFile || it.length() <= 0L }
+            }
+            if (stillMissing > 0 && currentCoroutineContext().isActive) {
+                if (networkFailure.get() != null && !isInternetUp() && downloadJobs[downloadId] != null) {
+                    updateItem(downloadId) {
+                        it.copy(
+                            status = DirectDownloadStatus.PAUSED,
+                            speed = "",
+                            eta = "",
+                            error = "Network connection lost — download paused. Tap resume when you're back online.",
+                        )
+                    }
+                    persistDownloads(force = true)
+                    throw CancellationException("paused: network lost during segments")
+                }
+                throw ExpiredLinkException(
+                    "$stillMissing of ${segmentUrls.size} HLS segments could not be downloaded. The link has most likely expired."
+                )
+            }
+        }
         if (!keepSegments) {
             try {
                 requireWritableDirectory(outputFile.parentFile, "HLS_STEP=concat")
@@ -1422,7 +1777,7 @@ throw IOException("Download failed after $MAX_RETRIES attempts.")
             markPausedIfNoReplacement(downloadId)
             return true
         } catch (error: Exception) {
-            if (isNetworkError(error) && downloadJobs[downloadId] != null) {
+            if (isNetworkError(error) && !isInternetUp() && downloadJobs[downloadId] != null) {
                 updateItem(downloadId) { it.copy(status = DirectDownloadStatus.PAUSED, speed = "", eta = "", error = "Network connection lost — download paused. Tap resume when you’re back online.") }
                 persistDownloads(force = true)
                 return true
@@ -1430,6 +1785,7 @@ throw IOException("Download failed after $MAX_RETRIES attempts.")
             videoFile.delete()
             audioFile.delete()
             muxedFile.delete()
+            if (isRetryableExpiry(error)) pendingRetryReason[downloadId] = readableDownloadError(error)
             if (isRetryableExpiry(error)) {
                 Log.e("DL_404", "❌ DASH manifest/segment request failed with an expired/authenticated URL", error)
                 return false
@@ -1752,7 +2108,7 @@ throw IOException("Download failed after $MAX_RETRIES attempts.")
             HlsVariant(
                 bandwidth,
                 resolution?.groupValues?.get(1)?.toIntOrNull(),
-                resolution?.groupValues?.get(2)?.toIntOrNull() ?: urlHeight,
+                resolution?.groupValues?.get(2)?.toIntOrNull() ?: urlHeight ?: bandwidthNominalHeight(bandwidth),
                 URI(baseUrl).resolve(path).toString(),
             )
         }
@@ -1761,7 +2117,7 @@ throw IOException("Download failed after $MAX_RETRIES attempts.")
     private fun requestHls(url: String, headers: Map<String, String>, downloadId: String? = null): HlsResponse {
         val connection = (URL(url).openConnection() as HttpURLConnection).apply {
             connectTimeout = 15_000
-            readTimeout = 30_000
+            readTimeout = 60_000
             instanceFollowRedirects = true
             headers.forEach { (key, value) -> setRequestProperty(key, value) }
         }
@@ -1826,6 +2182,9 @@ throw IOException("Download failed after $MAX_RETRIES attempts.")
         error.message?.contains(Regex("\\b(401|403|404)\\b")) == true
 
     private enum class ManifestType { HLS, DASH }
+
+    // V90: an answer a FRESH link can fix — startDownload fetches one and retries
+    private class ExpiredLinkException(message: String) : IOException(message)
 
     private fun detectManifestType(file: File): ManifestType? = runCatching {
         val sample = file.inputStream().use { input ->
@@ -1951,6 +2310,8 @@ throw IOException("Download failed after $MAX_RETRIES attempts.")
                 put("referer", item.referer)
                 put("headers", JSONObject().apply { item.headers.forEach { (key, value) -> put(key, value) } })
                 put("error", item.error ?: JSONObject.NULL)
+                put("variantUrl", item.variantUrl ?: JSONObject.NULL)
+                put("pausedByUser", item.pausedByUser)
             })
         }
         context.getSharedPreferences(DOWNLOAD_PREFS, Context.MODE_PRIVATE)
@@ -1972,7 +2333,7 @@ throw IOException("Download failed after $MAX_RETRIES attempts.")
                     val savedStatus = runCatching { DirectDownloadStatus.valueOf(json.optString("status")) }
                         .getOrDefault(DirectDownloadStatus.PAUSED)
                     val status = when (savedStatus) {
-                        DirectDownloadStatus.DOWNLOADING, DirectDownloadStatus.PENDING -> DirectDownloadStatus.PAUSED
+                        DirectDownloadStatus.DOWNLOADING, DirectDownloadStatus.PENDING -> DirectDownloadStatus.PENDING
                         else -> savedStatus
                     }
                     restored[json.getString("id")] = DirectDownloadItem(
@@ -1999,12 +2360,18 @@ throw IOException("Download failed after $MAX_RETRIES attempts.")
                         headers = json.optJSONObject("headers")?.let { headersJson ->
                             headersJson.keys().asSequence().associateWith { key -> headersJson.optString(key) }
                         } ?: emptyMap(),
+                        variantUrl = json.optString("variantUrl").takeUnless { it.isBlank() || it == "null" },
+                        pausedByUser = json.optBoolean("pausedByUser", false),
                     )
                 }
             }
             _activeDownloads.value = restored
             lastPersistAt = System.currentTimeMillis()
             Log.d(TAG, "Restored ${restored.size} persisted downloads")
+            restored.values.filter { it.status == DirectDownloadStatus.PENDING && !it.pausedByUser }.forEach { item ->
+                Log.e(TAG, "auto-continued id=${item.id} on launch")
+                downloadScope.launch { resumeDownload(item.id) }
+            }
         }.onFailure { error ->
             Log.e(TAG, "Failed to restore persisted downloads", error)
         }
@@ -2012,7 +2379,7 @@ throw IOException("Download failed after $MAX_RETRIES attempts.")
 
     private fun markPausedIfNoReplacement(id: String) {
         if (downloadJobs[id]?.isActive != true) {
-            updateItem(id) { it.copy(status = DirectDownloadStatus.PAUSED, speed = "", eta = "") }
+            updateItem(id) { current -> if (isInternetUp()) current.copy(status = DirectDownloadStatus.FAILED, speed = "", eta = "", error = "Download interrupted: ${current.error ?: "transient connection error"}") else current.copy(status = DirectDownloadStatus.PAUSED, speed = "", eta = "", error = "Network connection lost — download paused. Tap resume when you’re back online.") }
         } else {
             Log.d(TAG, "Ignoring stale cancellation for $id because a replacement job is active")
         }

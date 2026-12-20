@@ -142,6 +142,7 @@ import com.lagradost.cloudstream3.utils.txt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.coroutineScope
@@ -351,9 +352,7 @@ fun LoadResponse.toResultData(repo: APIRepository): ResultData {
         ),
         metaText =
             if (repo.providerType == ProviderType.MetaProvider) txt(R.string.provider_info_meta) else null,
-        durationText = if (dur == null || dur <= 0) null else txt(
-            secondsToReadable(dur * 60, "0 mins")
-        ),
+        durationText = if (dur == null || dur <= 0) null else txt(formatRuntimeMinutes(dur)),
         onGoingText = if (this is EpisodeResponse) {
             txt(
                 when (showStatus) {
@@ -390,14 +389,25 @@ fun LoadResponse.getId(): Int {
  * the first matching result, and only then fetch cast + videos. This is what
  * lights up the cast row (V33) and the trailer play button (V39).
  */
-/** V84: a raw TMDB certification becomes the age number KINO shows. */
+/** V84: a raw TMDB certification becomes the age KINO shows.
+ *  V89: the Indian certificate itself is the badge (Raj's table: U = all
+ *  ages, U/A 7+, U/A 13+, U/A 16+, A = adults only — "just the U U/A A
+ *  then age +"). A plain "UA" or "U/A", the certificate from before the
+ *  age markers existed, reads "U/A 13+". A rating from another country
+ *  still becomes the matching age.
+ *  V90: U and A carry their age too (Raj: "for U and A show then like
+ *  this U 1+ and A 18+"): U is for all ages, so "U 1+"; A is for adults
+ *  only, so "A 18+". */
 fun tmdbCertToAge(cert: String): String? {
-    val c = cert.trim().uppercase()
+    val c = cert.trim().uppercase().replace(" ", "").replace("/", "")
     return when {
         // Indian ratings
-        c == "U" -> "12+"
-        c == "UA" || c == "U/A" -> "16+"
-        c == "A" -> "18+"
+        c == "U" -> "U 1+"
+        c == "UA" -> "U/A 13+"
+        c == "UA7+" -> "U/A 7+"
+        c == "UA13+" -> "U/A 13+"
+        c == "UA16+" -> "U/A 16+"
+        c == "A" -> "A 18+"
         // US ratings
         c == "G" || c == "TV-G" || c == "TV-Y" -> "12+"
         c == "PG" || c == "TV-PG" || c == "TV-Y7" -> "12+"
@@ -424,7 +434,17 @@ private fun tmdbMediaTypeFor(type: com.lagradost.cloudstream3.TvType?): String? 
     else -> null
 }
 
-suspend fun enrichKdesaFromTmdb(loadResponse: LoadResponse): LoadResponse {
+/**
+ * V86: fillMetaOnly — the second-chance pass after the bounded enrichment
+ * returned null. Only the missing META is filled (duration, age rating,
+ * tags, tagline); posters/cast/trailers are left alone so a slow page is
+ * never visually replaced late.
+ */
+suspend fun enrichKdesaFromTmdb(
+    loadResponse: LoadResponse,
+    fillMetaOnly: Boolean = false,
+    onOriginalLanguage: ((String?) -> Unit)? = null,
+): LoadResponse {
     // V62: no early return — the TMDB poster swap below must run on EVERY
     // load, even when the cast and trailers are already filled.
     val name = loadResponse.name.takeIf { it.isNotBlank() } ?: return loadResponse
@@ -444,6 +464,7 @@ suspend fun enrichKdesaFromTmdb(loadResponse: LoadResponse): LoadResponse {
             id = match.id,
             apiKey = TMDBApi.API_KEY
         )
+        onOriginalLanguage?.invoke(enrichment.original_language)
 
         // V62: TMDB art replaces the provider's posters — HDHub4u's are
         // low quality. Everything downstream reads from this response: the
@@ -451,7 +472,9 @@ suspend fun enrichKdesaFromTmdb(loadResponse: LoadResponse): LoadResponse {
         // Downloading / Downloaded / Continue Watching cards) and the
         // download requests. Search is NOT touched — provider posters stay
         // there so search stays fast.
-        enrichment.poster_path?.let { path ->
+        // V86: the meta-only pass touches nothing visual — the page that is
+        // already on screen keeps its posters, cast and trailers.
+        if (!fillMetaOnly) enrichment.poster_path?.let { path ->
             loadResponse.posterUrl = TMDBApi.IMAGE_BASE_URL + path
         }
         enrichment.backdrop_path?.let { path ->
@@ -500,11 +523,25 @@ suspend fun enrichKdesaFromTmdb(loadResponse: LoadResponse): LoadResponse {
         // provider sent none (HDHub4u movies have no duration, so the
         // runtime pill never showed; Raj asked for it on the details).
         if ((loadResponse.duration ?: 0) <= 0) {
-            val runtimeMinutes = enrichment.runtime
-                ?: enrichment.episode_run_time?.firstOrNull { it > 0 }
+            // V86: series first — episode_run_time leads for TvType series
+            // (a movie's `runtime` is 0/absent on tv objects), then the
+            // movie runtime, then the LONGEST episode run time. Raj:
+            // "sometimes few content doesn't show runtime" — the old
+            // order missed series whose `runtime` field was absent.
+            val runtimeMinutes = enrichment.episode_run_time?.firstOrNull { it > 0 }
+                ?: enrichment.runtime
+                ?: enrichment.episode_run_time?.maxOrNull()
             if (runtimeMinutes != null && runtimeMinutes > 0) {
                 loadResponse.duration = runtimeMinutes
             }
+        }
+
+        if (loadResponse.year == null) {
+            loadResponse.year = (enrichment.release_date ?: enrichment.first_air_date)
+                ?.take(4)?.toIntOrNull()
+        }
+        if (loadResponse.score == null) {
+            enrichment.vote_average?.let { loadResponse.score = Score.from(it, 10) }
         }
 
         // V84: the age rating — "HD 16+" / "HD 18+" / "HD 12+" (Raj: "add
@@ -514,6 +551,11 @@ suspend fun enrichKdesaFromTmdb(loadResponse: LoadResponse): LoadResponse {
         // A→18+; US certs map straight (PG-13→16+, R→18+, PG/TV-PG→12+,
         // NC-17→18+, G/TV-G→all ages but the pill still says HD 12+ as
         // the floor). The provider's own contentRating stays the fallback.
+        // V86: an UNMAPPABLE certification ("Unrated", "16", "12A"...)
+        // no longer nulls the pill — it maps when possible and otherwise
+        // keeps the RAW text so the pill shows SOMETHING (Raj: "sometimes
+        // the age rated or whatever it says that HD 12+ or HD 18+..." —
+        // the pill sometimes went missing entirely).
         if (loadResponse.contentRating.isNullOrBlank()) {
             val certification = run {
                 val entries = enrichment.release_dates?.results.orEmpty()
@@ -524,7 +566,7 @@ suspend fun enrichKdesaFromTmdb(loadResponse: LoadResponse): LoadResponse {
                 val raw = pick("IN") ?: pick("US") ?: entries.firstOrNull()
                     ?.release_dates?.firstOrNull { !it.certification.isNullOrBlank() }
                     ?.certification?.trim()
-                raw?.let(::tmdbCertToAge)
+                raw?.let { tmdbCertToAge(it) ?: it }
             }
             if (certification != null) loadResponse.contentRating = certification
         }
@@ -661,11 +703,13 @@ data class ExtractedTrailerData(
 )
 
 class ResultViewModel2 : ViewModel() {
+    val originalLanguageCode = MutableStateFlow<String?>(null)
     private var currentResponse: LoadResponse? = null
     fun getCurrentResponse(): LoadResponse? = currentResponse
     var EPISODE_RANGE_SIZE: Int = 20
     fun clear() {
         currentResponse = null
+        originalLanguageCode.value = null
         _page.postValue(null)
     }
 
@@ -2870,7 +2914,13 @@ class ResultViewModel2 : ViewModel() {
                 START_ACTION_RESUME_LATEST -> {
                     currentEpisodes[currentIndex]?.let { currentRange ->
                         for (ep in currentRange) {
-                            if (ep.getWatchProgress() > 0.9) continue
+                            // V86: the >90% SKIP is GONE — a nearly-finished
+                            // episode (5 minutes left, 1 second left) is still
+                            // the one to resume, and V86's getPos() seeks to
+                            // its real position. The old rule skipped past
+                            // it entirely, so the Continue Watching tap
+                            // fell through to nothing (and the episode
+                            // played from 0).
                             handleAction(
                                 EpisodeClickEvent(
                                     getPlayerAction(activity),
@@ -3047,9 +3097,25 @@ class ResultViewModel2 : ViewModel() {
                     // the fallback, never the default). AniPm is untouched —
                     // it ships its own cast and trailers.
                     val hdhub4uEnrich = if (api.name.contains("hdhub4u", true) || api.name.contains("anipm", true)) {
-                        withTimeoutOrNull(12_000L) {
-                            runCatching { enrichKdesaFromTmdb(data.value) }.getOrNull()
+                        val bounded = withTimeoutOrNull(12_000L) {
+                            runCatching {
+                                enrichKdesaFromTmdb(data.value) { code -> originalLanguageCode.value = code }
+                            }.getOrNull()
                         }
+                        // V86: when the bounded pass returned NULL (TMDB slow
+                        // or dead at that moment), try ONCE more without the
+                        // cap and fill ONLY the missing meta (duration, age,
+                        // tags) — never re-wait 12s, never block the page on
+                        // a second failure. (Raj: "sometimes few content
+                        // doesn't show runtime" — the silent null was the
+	                    // reason.)
+	                    bounded ?: runCatching {
+                        enrichKdesaFromTmdb(
+                            data.value,
+                            fillMetaOnly = true,
+                            onOriginalLanguage = { code -> originalLanguageCode.value = code },
+                        )
+	                    }.getOrNull()
                     } else {
                         null
                     }

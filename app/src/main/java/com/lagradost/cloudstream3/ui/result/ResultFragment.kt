@@ -66,7 +66,11 @@ data class ResultEpisode(
 fun ResultEpisode.getRealPosition(): Long {
     if (duration <= 0) return 0
     val percentage = position * 100 / duration
-    if (percentage <= 5 || percentage >= 95) return 0
+    // V86: the ≥95% half of the cap is GONE — a nearly-finished movie
+    // resumes at its real position (Raj: "even if 1 second is left").
+    // The ≤5% half stays: a 3-second position from an accidental open
+    // is not worth resuming.
+    if (percentage <= 5) return 0
     return position
 }
 
@@ -75,7 +79,9 @@ fun ResultEpisode.getDisplayPosition(): Long {
     val percentage = position * 100 / duration
     if (percentage <= 1) return 0
     if (percentage <= 5) return 5 * duration / 100
-    if (percentage >= 95) return duration
+    // V86: the ≥95% snap-to-full is GONE with the resume cap — a
+    // 96%-watched episode keeps its real position so the resume path
+    // seeks there instead of reading "finished" and starting over.
     return position
 }
 

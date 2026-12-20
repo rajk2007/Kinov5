@@ -33,7 +33,7 @@ fun PrivacyPolicyScreen(onBack: () -> Unit) {
         "Contact" to "For privacy questions, contact kino.official.in@gmail.com."
     )
     Scaffold(
-        containerColor = Color(0xFF080808),
+        containerColor = Color(0xFF00001A),
         topBar = { TopAppBar(title = { Text("Privacy Policy") }, navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, contentDescription = "Back") } }) }
     ) { padding ->
         LazyColumn(Modifier.fillMaxSize().padding(padding).padding(horizontal = 20.dp, vertical = 12.dp)) {

@@ -36,6 +36,21 @@
         <item name="android:ellipsize">end</item>
     </style>
 
+    <!-- V89: the "|" between two meta pills (Raj: "add a line (mean this
+         "|") in between year, rating, runtime and legal age"). A plain
+         character on the row's own background, no pill behind it. The
+         details screen shows a divider only when a pill is visible on BOTH
+         of its sides. -->
+    <style name="KinoMetaDivider" parent="">
+        <item name="android:layout_width">wrap_content</item>
+        <item name="android:layout_height">22dp</item>
+        <item name="android:gravity">center</item>
+        <item name="android:textColor">#E4E4E7</item>
+        <item name="android:textSize">13sp</item>
+        <item name="android:maxLines">1</item>
+        <item name="android:text">|</item>
+    </style>
+
     <style name="KinoSelectorPill" parent="@style/BlackButton">
         <item name="android:layout_width">wrap_content</item>
         <item name="android:layout_height">32dp</item>

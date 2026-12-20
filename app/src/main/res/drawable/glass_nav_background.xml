@@ -1,8 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- V87: MORE frost (Raj: "make the bottom navigation curved border a
+     little bit more blurry"). The fill rises 55% -> 75% and the rim
+     brightens 40% -> 50% — the capsule now clearly reads as blurred
+     frosted glass over whatever scrolls behind it. Shape, radius, height,
+     margins and elevation are untouched. (A RenderEffect on the nav view
+     would blur its OWN icons — the frost stays the fill's job.) -->
 <shape xmlns:android="http://schemas.android.com/apk/res/android">
-    <solid android:color="#4D1A1A2E" />
+    <solid android:color="#BF1A1A2E" />
     <corners android:radius="26dp" />
     <stroke
         android:width="1dp"
-        android:color="#40FFFFFF" />
+        android:color="#80FFFFFF" />
 </shape>

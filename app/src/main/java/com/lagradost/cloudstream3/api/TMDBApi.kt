@@ -93,7 +93,61 @@ interface TMDBApi {
         const val BASE_URL = "https://api.themoviedb.org/3/"
         const val IMAGE_BASE_URL = "https://image.tmdb.org/t/p/w500"
         const val BACKDROP_BASE_URL = "https://image.tmdb.org/t/p/w1280"
+        const val IMAGE_ORIGINAL_ROOT = "https://image.tmdb.org/t/p/original"
         const val API_KEY = "cf5a2b948bb3cbe03332dc70594b4ba7"
+
+        fun posterUrlOriginal(poster: String?): String? {
+            val url = poster?.trim().orEmpty()
+            if (url.isEmpty()) return null
+            val root = IMAGE_BASE_URL.substringBeforeLast('/')
+            if (!url.startsWith("$root/")) return url
+            val sizeAndPath = url.removePrefix("$root/").split('/', limit = 2)
+            return if (sizeAndPath.size < 2 || sizeAndPath[1].isEmpty()) {
+                url
+            } else {
+                "$IMAGE_ORIGINAL_ROOT/${sizeAndPath[1]}"
+            }
+        }
+
+        /**
+         * V89: the sharpest TMDB poster a card of the given pixel width can
+         * actually show (Raj: "make the poster 4k or the highest quality
+         * it can show for poster"). TMDB serves w500, w780 and original.
+         * The home hero used the w500 file the small section rows share,
+         * which the front card has to enlarge. The smallest size that still
+         * covers the card wins: w780 on a phone, original on a wide screen.
+         * The picture is never scaled up and the bitmap is never bigger
+         * than the card needs — V87's scroll stutter came from decoding a
+         * full "original" file for every card. A poster TMDB does not host
+         * (a provider's own URL) or a file that is already at least as
+         * large as the card needs (a w1280 backdrop, original) is returned
+         * unchanged — a picture is never swapped for a smaller one.
+         */
+        fun posterUrlForWidth(poster: String?, widthPx: Int): String? {
+            val url = poster?.trim().orEmpty()
+            if (url.isEmpty()) return null
+            val root = IMAGE_BASE_URL.substringBeforeLast('/')
+            if (!url.startsWith("$root/")) return url
+            val sizeAndPath = url.removePrefix("$root/").split('/', limit = 2)
+            if (sizeAndPath.size < 2 || sizeAndPath[1].isEmpty()) return url
+            val wanted = when {
+                widthPx <= 500 -> 500
+                widthPx <= 780 -> 780
+                else -> Int.MAX_VALUE
+            }
+            val token = sizeAndPath[0]
+            val current = when {
+                token.startsWith("w") -> token.drop(1).toIntOrNull() ?: Int.MAX_VALUE
+                else -> Int.MAX_VALUE
+            }
+            if (current >= wanted) return url
+            val size = when (wanted) {
+                Int.MAX_VALUE -> "original"
+                500 -> "w500"
+                else -> "w780"
+            }
+            return "$root/$size/${sizeAndPath[1]}"
+        }
 
         fun create(): TMDBApi {
             // V72: two client-level fixes for the "home never loads" hang.
@@ -133,6 +187,10 @@ data class TMDBResponse(val results: List<MovieResult>)
 
 /** V39: only the fields the details enrichment needs (Gson ignores the rest). */
 data class TmdbEnrichResponse(
+    val original_language: String? = null,
+    val release_date: String? = null,
+    val first_air_date: String? = null,
+    val vote_average: Double? = null,
     val credits: TmdbEnrichCredits? = null,
     val videos: TmdbEnrichVideos? = null,
     // V62.1: the /3/{type}/{id} details object carries the art at the top
