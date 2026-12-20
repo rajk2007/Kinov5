@@ -211,11 +211,11 @@ fun DownloadOptionsSheet(
         Column(
             Modifier.weight(1f)
                 .verticalScroll(rememberScrollState())
-                .padding(start = 14.dp, end = 14.dp, bottom = bottomBarInset),
-            verticalArrangement = Arrangement.spacedBy(20.dp),
+                .padding(start = 16.dp, end = 16.dp, bottom = bottomBarInset),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             if (posterUrl != null) Row(
-                Modifier.padding(top = 12.dp),
+                Modifier.padding(top = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(14.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -223,51 +223,51 @@ fun DownloadOptionsSheet(
                     model = posterUrl,
                     contentDescription = title,
                     contentScale = ContentScale.Crop,
-                    modifier = Modifier.size(126.dp, 160.dp).clip(RoundedCornerShape(16.dp))
-                        .border(1.dp, compactRed.copy(alpha = .2f), RoundedCornerShape(16.dp)),
+                    modifier = Modifier.size(107.dp, 136.dp).clip(RoundedCornerShape(12.dp))
+                        .border(1.dp, compactRed.copy(alpha = .2f), RoundedCornerShape(12.dp)),
                 )
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(title, color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Bold, maxLines = 2)
+                    Text(title, color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold, maxLines = 1)
                     listOfNotNull(metaYear, metaGenres.takeIf { it.isNotEmpty() }?.joinToString(", "))
                         .takeIf { it.isNotEmpty() }
-                        ?.let { Text(it.joinToString(" • "), color = Color(0xFFB0B0B5), fontSize = 13.sp, maxLines = 2) }
+                        ?.let { Text(it.joinToString(" • "), color = Color(0xFFB0B0B5), fontSize = 12.sp, maxLines = 1) }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         metaRating?.let { Text("★ $it", color = Color(0xFFF5B93E), fontSize = 14.sp, maxLines = 1) }
-                        metaAgeCert?.let { Text(it, color = body, fontSize = 14.sp, modifier = Modifier.background(Color(0xFF1E1E22), RoundedCornerShape(10.dp)).padding(horizontal = 8.dp, vertical = 7.dp), maxLines = 1) }
+                        metaAgeCert?.let { Text(it, color = body, fontSize = 11.sp, modifier = Modifier.background(Color(0xFF1E1E22), RoundedCornerShape(6.dp)).padding(horizontal = 6.dp, vertical = 4.dp), maxLines = 1) }
                         metaRuntimeText?.let { Text("◷ $it", color = Color.White, fontSize = 14.sp, maxLines = 1) }
                     }
                 }
             }
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                SectionTitle(Icons.Default.Headphones, "Audio Languages", "Choose audio language")
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                SectionTitle(Icons.Default.Headphones, "Audio Languages", null)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         languages.forEach { lang ->
                             val chosen = lang == selectedLanguage
                             Box(
-                                Modifier.height(48.dp).clip(RoundedCornerShape(24.dp))
+                                Modifier.height(36.dp).clip(RoundedCornerShape(18.dp))
                                     .background(if (chosen) compactRed.copy(alpha = .08f) else Color.Transparent)
-                                    .border(if (chosen) 1.5.dp else 1.dp, if (chosen) compactRed else Color(0xFF2A2A2E), RoundedCornerShape(24.dp))
+                                    .border(if (chosen) 1.5.dp else 1.dp, if (chosen) compactRed else Color(0xFF2A2A2E), RoundedCornerShape(18.dp))
                                     .combinedClickable(onClick = { selectedLanguage = lang })
-                                    .padding(horizontal = 20.dp),
+                                    .padding(horizontal = 14.dp),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                Text(lang, color = Color.White, fontSize = 15.sp, fontWeight = if (chosen) FontWeight.Medium else FontWeight.Normal)
+                                Text(lang, color = Color.White, fontSize = 13.sp, fontWeight = if (chosen) FontWeight.Medium else FontWeight.Normal)
                                 if (chosen) Box(Modifier.align(Alignment.TopEnd).offset(x = 4.dp, y = (-4).dp).size(18.dp).clip(CircleShape).background(compactRed), contentAlignment = Alignment.Center) { Text("✓", color = Color.White, fontSize = 11.sp) }
                             }
                         }
                     }
                     if (languages.size > 3) {
-                        Box(Modifier.size(48.dp).clip(CircleShape).border(1.dp, Color(0xFF2A2A2E), CircleShape).combinedClickable(onClick = { languageDialog = true }), contentAlignment = Alignment.Center) {
-                            Text("›", color = secondary, fontSize = 28.sp)
+                        Box(Modifier.size(36.dp).clip(CircleShape).border(1.dp, Color(0xFF2A2A2E), CircleShape).combinedClickable(onClick = { languageDialog = true }), contentAlignment = Alignment.Center) {
+                            Text("›", color = secondary, fontSize = 22.sp)
                         }
                     }
                 }
             }
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                SectionTitle(Icons.Default.Star, "Video Quality", "Choose quality")
+                SectionTitle(Icons.Default.Star, "Video Quality", null)
                 if (options.isEmpty()) CircularProgressIndicator(color = compactRed) else options.chunked(4).forEach { row ->
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         row.forEach { option ->
                             val chosen = option.label == selectedLabel
                             QualityCard(option, chosen, sizeText(option), compactRed, Modifier.weight(1f), { selectedLabel = option.label }, { sourceDialog = option })
@@ -276,27 +276,23 @@ fun DownloadOptionsSheet(
                     }
                 }
             }
-            Row(Modifier.fillMaxWidth().height(68.dp), horizontalArrangement = Arrangement.spacedBy(0.dp)) {
+            Row(Modifier.fillMaxWidth().height(52.dp), horizontalArrangement = Arrangement.spacedBy(0.dp)) {
                 Detail(Icons.Default.AccessTime, "Duration", metaRuntimeText ?: "—", Modifier.weight(1f))
-                Detail(Icons.Default.Language, "Languages", languages.joinToString(", "), Modifier.weight(1f))
+                Detail(Icons.Default.Language, "Languages", languages.joinToString(", ").let { it.take(24) + if (it.length > 24) "…" else "" }, Modifier.weight(1f))
                 Detail(Icons.Default.Subtitles, "Subtitles", detectedSubtitleLanguages.joinToString(", ").ifBlank { "None" }, Modifier.weight(1f))
             }
         }
         Column(
             Modifier.fillMaxWidth().onSizeChanged { bottomBarHeightPx = it.height }
-                .background(Color(0xFF0D0D10)).padding(horizontal = 14.dp, vertical = 12.dp),
+                .background(Color(0xFF0D0D10)).padding(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(40.dp).clip(CircleShape).background(Color(0xFF2A2A2E)), contentAlignment = Alignment.Center) { Icon(Icons.Default.Download, null, tint = Color(0xFF101013), modifier = Modifier.size(18.dp)) }
-                Spacer(Modifier.width(10.dp))
-                Column {
-                    Text("Estimated size: ${selectedOption?.let(::sizeText) ?: "Size N/A"}", color = body, fontSize = 14.sp)
-                    Text(if (isMovie) "1 movie selected" else "$selectedCount episodes selected", color = Color(0xFF8A8A90), fontSize = 13.sp)
-                }
+                Text(selectedOption?.let(::sizeText) ?: "Size N/A", color = compactRed, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                Text(" · ${if (isMovie) "1 movie selected" else "$selectedCount episodes selected"}", color = Color(0xFF8A8A90), fontSize = 12.sp, maxLines = 1)
             }
-            Button(onClick = { selectedOption?.let(::download) }, modifier = Modifier.fillMaxWidth().height(56.dp).background(Brush.horizontalGradient(listOf(compactRed, Color(0xFFB3125E))), RoundedCornerShape(28.dp)), shape = RoundedCornerShape(28.dp), colors = ButtonDefaults.buttonColors(containerColor = Color.Transparent)) {
-                Icon(Icons.Default.Download, null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(10.dp)); Text(if (isMovie) "Download Movie" else "Download $selectedCount Episodes", fontSize = 18.sp, fontWeight = FontWeight.Bold)
+            Button(onClick = { selectedOption?.let(::download) }, modifier = Modifier.fillMaxWidth().height(52.dp).background(Brush.horizontalGradient(listOf(compactRed, Color(0xFFB3125E))), RoundedCornerShape(26.dp)), shape = RoundedCornerShape(26.dp), colors = ButtonDefaults.buttonColors(containerColor = Color.Transparent)) {
+                Icon(Icons.Default.Download, null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(10.dp)); Text(if (isMovie) "Download Movie" else "Download $selectedCount Episodes", fontSize = 16.sp, fontWeight = FontWeight.Bold)
             }
         }
         }
@@ -330,6 +326,38 @@ fun DownloadOptionsSheet(
     }
 }
 
-@Composable private fun SectionTitle(icon: androidx.compose.ui.graphics.vector.ImageVector, title: String, subtitle: String?) { Row(verticalAlignment = Alignment.CenterVertically) { Box(Modifier.size(42.dp).clip(CircleShape).background(Color(0xFF151518)), contentAlignment = Alignment.Center) { Icon(icon, null, tint = Color.White, modifier = Modifier.size(23.dp)) }; Spacer(Modifier.width(10.dp)); Column { Text(title, color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold); subtitle?.let { Text(it, color = Color(0xFF9A9AA0), fontSize = 13.sp) } } } }
-@Composable private fun Detail(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, value: String, modifier: Modifier = Modifier) { Column(modifier.padding(horizontal = 6.dp), horizontalAlignment = Alignment.CenterHorizontally) { Icon(icon, null, tint = Color(0xFF8E8EA8), modifier = Modifier.size(24.dp)); Text(label, color = Color(0xFF9A9AA0), fontSize = 12.sp, maxLines = 1); Text(value, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 2) } }
-@Composable private fun QualityCard(option: QualityOption, selected: Boolean, size: String, red: Color, modifier: Modifier, onClick: () -> Unit, onLongClick: () -> Unit) { Column(modifier.height(120.dp).clip(RoundedCornerShape(14.dp)).background(if (selected) Color(0xFF1A1214) else Color(0xFF101013)).border(if (selected) 1.5.dp else 1.dp, if (selected) red else Color(0xFF26262B), RoundedCornerShape(14.dp)).combinedClickable(onClick = onClick, onLongClick = onLongClick).padding(10.dp), verticalArrangement = Arrangement.SpaceBetween) { Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.Top) { Text(option.label, color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false); if (selected) Box(Modifier.size(18.dp).clip(CircleShape).background(red), contentAlignment = Alignment.Center) { Text("✓", color = Color.White, fontSize = 11.sp) } else Box(Modifier.size(17.dp).clip(CircleShape).border(1.5.dp, Color(0xFF3A3A40), CircleShape)) }; Text(when (option.label) { "2160p" -> "4K Ultra HD"; "1440p" -> "QHD"; "1080p" -> "Full HD"; "720p" -> "HD"; "576p", "480p", "SD" -> "SD"; else -> "Best Available" }, color = Color(0xFFC5C5CA), fontSize = 11.sp, modifier = Modifier.background(Color(0xFF26262B), RoundedCornerShape(6.dp)).padding(horizontal = 6.dp, vertical = 3.dp), maxLines = 1, softWrap = false); Text(size, color = Color(0xFFC8C8CC), fontSize = 12.sp, maxLines = 1, softWrap = false) } }
+@Composable
+private fun SectionTitle(icon: androidx.compose.ui.graphics.vector.ImageVector, title: String, subtitle: String?) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Icon(icon, null, tint = Color.White, modifier = Modifier.size(16.dp))
+        Spacer(Modifier.width(6.dp))
+        Text(title, color = Color(0xFFC8C8CC), fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.4.sp)
+    }
+}
+
+@Composable
+private fun Detail(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, value: String, modifier: Modifier = Modifier) {
+    Column(modifier.padding(horizontal = 6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Icon(icon, null, tint = Color(0xFF8E8EA8), modifier = Modifier.size(16.dp))
+        Text(label, color = Color(0xFF9A9AA0), fontSize = 10.sp, maxLines = 1)
+        Text(value, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+    }
+}
+
+@Composable
+private fun QualityCard(option: QualityOption, selected: Boolean, size: String, red: Color, modifier: Modifier, onClick: () -> Unit, onLongClick: () -> Unit) {
+    Column(
+        modifier.height(84.dp).clip(RoundedCornerShape(12.dp))
+            .background(if (selected) Color(0xFF1A1214) else Color(0xFF101013))
+            .border(if (selected) 1.5.dp else 1.dp, if (selected) red else Color(0xFF26262B), RoundedCornerShape(12.dp))
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick).padding(8.dp),
+        verticalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.Top) {
+            Text(option.label, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+            if (selected) Box(Modifier.size(16.dp).clip(CircleShape).background(red), contentAlignment = Alignment.Center) { Text("✓", color = Color.White, fontSize = 10.sp) }
+            else Box(Modifier.size(14.dp).clip(CircleShape).border(1.5.dp, Color(0xFF3A3A40), CircleShape))
+        }
+        Text(size, color = Color(0xFFC8C8CC), fontSize = 11.sp, maxLines = 1, softWrap = false)
+    }
+}
