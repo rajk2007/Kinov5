@@ -8,6 +8,7 @@ data class LinkCandidate(
     val linkLabel: String,
     val probeLabel: String? = null,
     val resultTitle: String,
+    val url: String? = null,
 )
 
 private val unionLanguageTokens = listOf(
@@ -34,15 +35,19 @@ fun parseLanguageTokens(text: String): List<String> {
     return tokens.distinct()
 }
 
-/** Languages contributed by one candidate. Probe and link labels are merged; title is fallback only. */
+/** Languages contributed by one candidate. Probe, URL and link labels are merged; title is fallback only. */
 fun languagesForCandidate(candidate: LinkCandidate): List<String> {
     val probe = candidate.probeLabel.orEmpty().let(::parseLanguageTokens)
     val label = parseLanguageTokens(candidate.linkLabel)
-    val direct = (probe + label).distinct()
+    val url = extractUrlLanguageSignals(candidate.url).languages
+    val direct = (probe + label + url).distinct()
     if (direct.isNotEmpty()) return direct
     val title = parseLanguageTokens(candidate.resultTitle)
     return if (title.size == 1) title else listOf("Original")
 }
+
+fun subtitleLanguagesForCandidates(candidates: List<LinkCandidate>): List<String> =
+    candidates.flatMap { extractUrlLanguageSignals(it.url).subtitles }.distinct()
 
 /** First encounter order for real languages, with Original guaranteed last and never omitted. */
 fun buildLanguageUnion(candidates: List<LinkCandidate>): List<String> {
@@ -53,7 +58,6 @@ fun buildLanguageUnion(candidates: List<LinkCandidate>): List<String> {
     val real = union.filterNot { it.equals("Original", ignoreCase = true) }
     return real + originals
 }
-
 
 /** Last download-sheet union trace, kept in-process for the phone diagnostics dump. */
 object LanguageUnionTrace {
@@ -68,9 +72,11 @@ object LanguageUnionTrace {
     ) {
         val lines = buildList {
             candidates.forEachIndexed { index, candidate ->
-                add("#${index + 1} P=${candidate.providerName} L=\"${candidate.linkLabel}\" PR=${candidate.probeLabel ?: "null"} T=\"${candidate.resultTitle}\" -> [${candidateLanguages.getOrElse(index) { listOf("Original") }.joinToString(", " )}]")
+                val signals = extractUrlLanguageSignals(candidate.url)
+                val urlEvidence = (signals.languages + signals.subtitles.map { it.lowercase().replace(" ", "") }).joinToString(",")
+                add("#${index + 1} P=${candidate.providerName} L=\"${candidate.linkLabel}\" PR=${candidate.probeLabel ?: "null"} T=\"${candidate.resultTitle}\" U=[${urlEvidence}] -> [${candidateLanguages.getOrElse(index) { listOf("Original") }.joinToString(", ") }]")
             }
-            add("UNION=[${union.joinToString(", " )}] COUNT=${candidates.size} SUBS=[${subtitleLanguages.joinToString(", " )}]")
+            add("UNION=[${union.joinToString(", ")}] COUNT=${candidates.size} SUBS=[${subtitleLanguages.joinToString(", ")}]")
         }
         latest = lines.joinToString("\n")
         lines.forEach { Log.i(TAG, it) }

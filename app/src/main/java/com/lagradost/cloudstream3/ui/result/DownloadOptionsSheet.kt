@@ -164,11 +164,13 @@ fun DownloadOptionsSheet(
             linkLabel = link.name,
             probeLabel = multiAudioLanguages[link]?.takeIf { it.isNotEmpty() }?.joinToString(" | "),
             resultTitle = title,
+            url = link.url,
         )
     }
     val candidateLanguages = languageCandidates.map(::languagesForCandidate)
     val languageUnion = buildLanguageUnion(languageCandidates)
-    LanguageUnionTrace.record(languageCandidates, candidateLanguages, languageUnion, subtitleLanguages)
+    val detectedSubtitleLanguages = (subtitleLanguages + subtitleLanguagesForCandidates(languageCandidates)).distinct()
+    LanguageUnionTrace.record(languageCandidates, candidateLanguages, languageUnion, detectedSubtitleLanguages)
     val languageMap = remember(normalized, multiAudioLanguages, title, originalLanguage) {
         val union = linkedMapOf<String, MutableList<ExtractorLink>>()
         normalized.forEachIndexed { index, link ->
@@ -277,7 +279,7 @@ fun DownloadOptionsSheet(
             Row(Modifier.fillMaxWidth().height(68.dp), horizontalArrangement = Arrangement.spacedBy(0.dp)) {
                 Detail(Icons.Default.AccessTime, "Duration", metaRuntimeText ?: "—", Modifier.weight(1f))
                 Detail(Icons.Default.Language, "Languages", languages.joinToString(", "), Modifier.weight(1f))
-                Detail(Icons.Default.Subtitles, "Subtitles", subtitleLanguages.joinToString(", ").ifBlank { "None" }, Modifier.weight(1f))
+                Detail(Icons.Default.Subtitles, "Subtitles", detectedSubtitleLanguages.joinToString(", ").ifBlank { "None" }, Modifier.weight(1f))
             }
         }
         Column(

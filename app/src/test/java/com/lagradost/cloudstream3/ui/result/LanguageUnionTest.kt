@@ -1,6 +1,7 @@
 package com.lagradost.cloudstream3.ui.result
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class LanguageUnionTest {
@@ -65,5 +66,30 @@ class LanguageUnionTest {
             LinkCandidate("Edge", "1080p", "Tamil | Telugu | Hindi", "Some Movie (2025)"),
         )
         assertEquals(listOf("Tamil", "Telugu", "Hindi", "Original"), buildLanguageUnion(candidates))
+    }
+
+    @Test
+    fun datasetG_realRamayanaUrls_contributeHindiAndEnglishSubs() {
+        val candidates = listOf(
+            LinkCandidate("HDHub4u", "2160p FSL", null, "Ramayana", "https://cdn.example/Ramayana.2026.4K.2160p.SDR.JHS.WEB-DL.Hindi.DDP5.1.Atmos.HEVC.x265-HDHub4u.Ag.mkv?X-Amz-signature=1"),
+            LinkCandidate("HDHub4u", "480p Instant", null, "Ramayana", "https://cdn.example/?content-disposition=attachment%3B%20filename%3D%22Ramayana.2026.4K-2160p.SDR.JHS.WEB-DL.Hindi-Multi.DDPA5.1.HEVC.ESub.x265-HDHub4u.Ag.mkv%22&X-Amz-signature=1"),
+            LinkCandidate("HDHub4u", "720p T3", null, "Ramayana", "https://cdn.example/Ramayana.2026.720p.HEVC.Hindi.DS4K.WEB-DL.ESub.x265-HDHub4u.Ag.mkv"),
+        )
+        assertEquals(listOf("Hindi"), buildLanguageUnion(candidates))
+        assertEquals(listOf("English"), subtitleLanguagesForCandidates(candidates))
+    }
+
+    @Test
+    fun datasetH_urlWithoutLanguage_contributesNothing() {
+        val signals = extractUrlLanguageSignals("https://cdn.example.t3/d1d2c0ffee.mkv")
+        assertTrue(signals.languages.isEmpty())
+        assertTrue(signals.subtitles.isEmpty())
+    }
+
+    @Test
+    fun datasetI_noiseTokensNeverBecomeLanguages() {
+        val candidate = LinkCandidate("HDHub4u", "480p", null, "Ramayana", "https://cdn.example/Ramayana.2026.1080p.Dual.Audio.4K.HEVC.x265-HDHub4u.Ag.mkv")
+        assertEquals(listOf("Original"), languagesForCandidate(candidate))
+        assertTrue(languagesForCandidate(candidate).none { it == "Dual" || it == "Multi" })
     }
 }
