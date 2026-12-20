@@ -13,6 +13,7 @@ import android.text.StaticLayout
 import android.text.TextPaint
 import com.lagradost.cloudstream3.BuildConfig
 import com.lagradost.cloudstream3.CloudStreamApp
+import com.lagradost.cloudstream3.ui.result.LanguageUnionTrace
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -451,6 +452,9 @@ private fun buildDiagnosticDump(
             file.useLines { it.take(15).forEach { line -> appendLine(line.take(200)) } }
             appendLine()
         }
+    appendLine()
+    appendLine("=== LANGUAGE UNION TRACE (last download sheet) ===")
+    appendLine(LanguageUnionTrace.snapshot())
     appendLine()
     appendLine("=== LOGCAT (filtered; current process only) ===")
     appendLine(logcatText)

@@ -238,12 +238,20 @@ fun isoLanguageName(code: String): String = when (code.lowercase()) {
     else -> code.uppercase()
 }
 
+fun formatRuntimeMinutes(minutes: Int): String = when {
+    minutes < 60 -> "${minutes}m"
+    minutes % 60 == 0 -> "${minutes / 60}h"
+    else -> "${minutes / 60}h ${minutes % 60}m"
+}
+
 open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
     BindingCreator.Inflate(FragmentResultSwipeBinding::inflate)
 ), PlayerView.Callbacks {
     // Links are expensive to resolve, so keep them across result-fragment recreation.
     private val prefetchingDownloadLinks = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private var lastDownloadSheetClickAt = 0L
+    /** Search/navigation title is fuller than some provider LoadResponse display names. */
+    private var fullResultName: String? = null
 
     companion object {
         private var activeDownloadSheet: BottomSheetDialog? = null
@@ -470,7 +478,7 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
                 } else {
                         DownloadOptionsSheet(
                             links = links,
-                            title = loadedResponse.name,
+                            title = fullResultName?.takeIf { it.isNotBlank() } ?: loadedResponse.name,
                             apiName = apiName,
                             isMovie = loadedResponse is MovieLoadResponse,
                             originalLanguage = tmdbOriginalLanguage.value,
@@ -480,7 +488,7 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
                             metaGenres = loadedResponse.tags.orEmpty(),
                             metaRating = loadedResponse.score?.toStringNull(0.1, 10, 1, false, '.')?.toString(),
                             metaAgeCert = loadedResponse.contentRating,
-                            metaRuntimeText = loadedResponse.duration?.let { "${it / 60}h ${it % 60}m" },
+                            metaRuntimeText = loadedResponse.duration?.let(::formatRuntimeMinutes),
                             metaSynopsis = loadedResponse.plot,
                             selectedCount = downloadEpisodes.size,
                             onDownload = { selectedLink, selectedHeight, estimatedSizeBytes ->
@@ -1365,6 +1373,7 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
 
         // ===== setup =====
         val storedData = getStoredData() ?: return
+        fullResultName = storedData.name
         activity?.window?.decorView?.clearFocus()
         activity?.loadCache()
         context?.updateHasTrailers()

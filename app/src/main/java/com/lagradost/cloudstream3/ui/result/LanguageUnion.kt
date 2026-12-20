@@ -1,5 +1,7 @@
 package com.lagradost.cloudstream3.ui.result
 
+import android.util.Log
+
 /** A single download candidate as seen by the language-union layer. */
 data class LinkCandidate(
     val providerName: String,
@@ -50,4 +52,29 @@ fun buildLanguageUnion(candidates: List<LinkCandidate>): List<String> {
     val originals = union.filter { it.equals("Original", ignoreCase = true) }
     val real = union.filterNot { it.equals("Original", ignoreCase = true) }
     return real + originals
+}
+
+
+/** Last download-sheet union trace, kept in-process for the phone diagnostics dump. */
+object LanguageUnionTrace {
+    private const val TAG = "LanguageUnion"
+    @Volatile private var latest: String = "(no download-sheet language union trace recorded)"
+
+    fun record(
+        candidates: List<LinkCandidate>,
+        candidateLanguages: List<List<String>>,
+        union: List<String>,
+        subtitleLanguages: List<String>,
+    ) {
+        val lines = buildList {
+            candidates.forEachIndexed { index, candidate ->
+                add("#${index + 1} P=${candidate.providerName} L=\"${candidate.linkLabel}\" PR=${candidate.probeLabel ?: "null"} T=\"${candidate.resultTitle}\" -> [${candidateLanguages.getOrElse(index) { listOf("Original") }.joinToString(", " )}]")
+            }
+            add("UNION=[${union.joinToString(", " )}] COUNT=${candidates.size} SUBS=[${subtitleLanguages.joinToString(", " )}]")
+        }
+        latest = lines.joinToString("\n")
+        lines.forEach { Log.i(TAG, it) }
+    }
+
+    fun snapshot(): String = latest
 }

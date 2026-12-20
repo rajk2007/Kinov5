@@ -39,6 +39,26 @@ class LanguageUnionTest {
     }
 
     @Test
+    fun bareTitle_neverInheritsLanguage() {
+        val candidates = listOf(
+            LinkCandidate("HDHub4u", "720p FSL", null, "Scene"),
+            LinkCandidate("HDHub4u", "720p T3", null, "Scene"),
+        )
+        assertEquals(listOf("Original"), buildLanguageUnion(candidates))
+    }
+
+    @Test
+    fun fixedFullTitle_inheritsHindiAlongsideLabelTamil() {
+        val title = "Scene (2026) Hindi Dubbed"
+        val candidates = listOf(
+            LinkCandidate("HDHub4u", "2160p ~21 GB Tamil", null, title),
+            LinkCandidate("HDHub4u", "720p FSL", null, title),
+            LinkCandidate("HDHub4u", "480p", null, title),
+        )
+        assertEquals(listOf("Tamil", "Hindi"), buildLanguageUnion(candidates))
+    }
+
+    @Test
     fun edgeCases_keepOriginalAndSplitProbeLanguages() {
         val candidates = listOf(
             LinkCandidate("Edge", "Dual Audio", null, "Some Movie (2025)"),
