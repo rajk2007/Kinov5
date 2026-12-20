@@ -11,7 +11,7 @@ name: Build Debug APK
 
 on:
   push:
-    branches: [ main, master, build, hls-diagnostic-build ]
+    branches: [ main, master, build, hls-diagnostic-build, manus-v114-v115 ]
   workflow_dispatch:   # lets you trigger a build manually from the Actions tab
 
 jobs:
