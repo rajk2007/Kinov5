@@ -29,6 +29,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.animation.animateContentSize
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
@@ -117,6 +118,7 @@ fun ExtractorLink.languageKey(originalLanguage: String? = null): String = kdesaL
 /** Canonical rendition bucket. Width-aware labels are deliberately collapsed into one tier. */
 fun canonicalQualityTier(name: String): String {
     val lower = name.lowercase()
+    if (Regex("\\bauto\\b").containsMatchIn(lower)) return "Auto"
     val height = Regex("(\\d{3,5})[x×](\\d{3,5})").find(lower)?.groupValues?.getOrNull(2)?.toIntOrNull()
         ?: Regex("\\b(\\d{3,4})p\\b").find(lower)?.groupValues?.getOrNull(1)?.toIntOrNull()
     val width = Regex("(\\d{3,5})[x×](\\d{3,5})").find(lower)?.groupValues?.getOrNull(1)?.toIntOrNull()
@@ -126,12 +128,10 @@ fun canonicalQualityTier(name: String): String {
 fun parseAllLanguagesFromLinkName(name: String, originalLanguage: String? = null): List<String> = parseAllLanguagesFromText(name, originalLanguage)
 
 private fun parseAllLanguagesFromText(text: String, originalLanguage: String? = null): List<String> {
-    val lower = text.lowercase(); val result = mutableListOf<String>()
-    languageVocabulary.forEach { token ->
-        if (Regex("(?<![a-z])${Regex.escape(token)}(?![a-z])").containsMatchIn(lower)) result += normalizeLanguageName(token)
+    val result = parseLanguageTokens(text).toMutableList()
+    if (Regex("(?<![a-z])(?:org|original)(?![a-z])").containsMatchIn(text.lowercase())) {
+        originalLanguage?.takeIf { it.isNotBlank() }?.let { result += parseLanguageTokens(it) }
     }
-    if (Regex("(?<![a-z])(?:mandarin|cantonese)(?![a-z])").containsMatchIn(lower)) result += "Chinese"
-    if (Regex("(?<![a-z])(?:org|original)(?![a-z])").containsMatchIn(lower)) originalLanguage?.takeIf { it.isNotBlank() }?.let { result += normalizeLanguageName(it) }
     return result.distinct()
 }
 
@@ -153,19 +153,20 @@ fun DownloadOptionsSheet(
     var probedQualities by remember { mutableStateOf<Map<ExtractorLink, List<ProbedQuality>>>(emptyMap()) }
     val normalizedState = rememberUpdatedState(normalized)
     LaunchedEffect(Unit) { val seen = mutableSetOf<String>(); snapshotFlow { normalizedState.value }.collect { current -> current.filter { seen.add(it.url) }.forEach { link -> launch { QualityProbe.probeAudioLanguages(link).takeIf { it.isNotEmpty() }?.let { multiAudioLanguages = multiAudioLanguages + (link to it) }; probedQualities = probedQualities + (link to QualityProbe.probeVideoQualities(link)) } } } }
-    fun ExtractorLink.languageSet(): List<String> {
-        val audioLabels = multiAudioLanguages[this].orEmpty()
-        val fromAudio = audioLabels.flatMap { parseAllLanguagesFromText(it, originalLanguage) }.distinct()
-        if (fromAudio.isNotEmpty()) return fromAudio
-        val fromLabel = parseAllLanguagesFromLinkName(name, originalLanguage)
-        if (fromLabel.isNotEmpty()) return fromLabel
-        val fromTitle = parseAllLanguagesFromText(title, originalLanguage)
-        return if (fromTitle.size == 1) fromTitle else listOf("Original")
+    val languageCandidates = normalized.map { link ->
+        LinkCandidate(
+            providerName = link.source,
+            linkLabel = link.name,
+            probeLabel = multiAudioLanguages[link]?.takeIf { it.isNotEmpty() }?.joinToString(" | "),
+            resultTitle = title,
+        )
     }
+    val candidateLanguages = languageCandidates.map(::languagesForCandidate)
+    val languageUnion = buildLanguageUnion(languageCandidates)
     val languageMap = remember(normalized, multiAudioLanguages, title, originalLanguage) {
         val union = linkedMapOf<String, MutableList<ExtractorLink>>()
-        normalized.forEach { link ->
-            val langs = link.languageSet()
+        normalized.forEachIndexed { index, link ->
+            val langs = candidateLanguages.getOrElse(index) { listOf("Original") }
             val height = parseQualityHeight(link.name) ?: link.effectiveQuality().takeIf { it > 0 && it != Qualities.Unknown.value } ?: 0
             val size = parseSizeFromLegacyName(link.name) ?: "unknown"
             android.util.Log.d("QUALITY_UI", "${link.source}|${link.name}|${link.url}|langs=[${langs.joinToString(",")}]|height=$height|bucket=${canonicalQualityTier(link.name)}|size=$size")
@@ -175,7 +176,7 @@ fun DownloadOptionsSheet(
         union.entries.sortedWith(compareBy { it.key.equals("Original", true) }).forEach { (key, value) -> ordered[key] = value.distinctBy { link -> link.url }.toMutableList() }
         ordered
     }
-    val languages = languageMap.keys.toList()
+    val languages = languageUnion
     var selectedLanguage by remember(languages, originalLanguage) { mutableStateOf(languages.firstOrNull { it.equals("English", true) } ?: languages.firstOrNull { it.equals(originalLanguage, true) } ?: languages.firstOrNull()) }
     LaunchedEffect(languages, originalLanguage) { if (selectedLanguage !in languages) selectedLanguage = languages.firstOrNull { it.equals("English", true) } ?: languages.firstOrNull { it.equals(originalLanguage, true) } ?: languages.firstOrNull() }
     fun bucketHeight(label: String) = label.removeSuffix("p").toIntOrNull() ?: 0
@@ -188,7 +189,7 @@ fun DownloadOptionsSheet(
     val selectedOption = options.firstOrNull { it.label == selectedLabel } ?: options.firstOrNull(); val measuredSizes = remember { mutableStateMapOf<String, Long>() }; val sampledIds = remember { mutableStateOf(emptySet<String>()) }
     LaunchedEffect(selectedLanguage, options) { coroutineScope { options.filter { it.id !in sampledIds.value }.map { option -> launch { val size = withTimeoutOrNull(5_000) { if (getActualLinkType(option.link) == "HLS") QualityProbe.sampleVariantSize(option.link, option.variantUrl) else getActualFileSize(option.link) }; if (size != null && size > MIN_REAL_FILE_SIZE_BYTES) measuredSizes[option.id] = size; sampledIds.value += option.id; android.util.Log.d("QUALITY_UI", "size sampled/settled id=${option.id} sampled=${size != null}") } }.joinAll() } }
     fun download(option: QualityOption) { val hls = getActualLinkType(option.link) == "HLS"; val url = if (hls) cleanDownloadUrl(option.link.url) else cleanDownloadUrl(option.variantUrl); val link = if (url != option.link.url || !hls) ExtractorLink(option.link.source, option.link.name, url, option.link.referer, option.height, option.link.headers, option.variantUrl, option.link.type, option.link.audioTracks) else option.link; onDownload(link, option.height, measuredSizes[option.id] ?: option.estimatedSizeBytes ?: 0L) }
-    var aboutExpanded by remember { mutableStateOf(false) }; var sourceDialog by remember { mutableStateOf<QualityOption?>(null) }
+    var aboutExpanded by remember { mutableStateOf(false) }; var sourceDialog by remember { mutableStateOf<QualityOption?>(null) }; var debugExpanded by remember { mutableStateOf(true) }
     fun sizeText(option: QualityOption): String = measuredSizes[option.id]?.let(::formatFileSize)
         ?: option.estimatedSizeBytes?.takeIf { it > MIN_REAL_FILE_SIZE_BYTES }?.let(::formatFileSize)
         ?: parseSizeFromLegacyName(option.link.name)?.let { it.replace(Regex("\\s+"), " ") }
@@ -197,6 +198,18 @@ fun DownloadOptionsSheet(
     Column(Modifier.fillMaxSize().background(Color(0xFF0D0D0F))) {
         Box(Modifier.fillMaxWidth().padding(top = 16.dp), contentAlignment = Alignment.Center) { Box(Modifier.size(56.dp, 5.dp).clip(RoundedCornerShape(8.dp)).background(Color.White.copy(alpha = .6f))) }
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(28.dp)) {
+            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(Color(0xFF17171B)).padding(8.dp)) {
+                Row(Modifier.fillMaxWidth().combinedClickable(onClick = { debugExpanded = !debugExpanded }), verticalAlignment = Alignment.CenterVertically) {
+                    Text("DEBUG", color = Color.White, fontFamily = FontFamily.Monospace, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.weight(1f)); Text(if (debugExpanded) "⌃" else "⌄", color = secondary, fontSize = 16.sp)
+                }
+                if (debugExpanded) Column(Modifier.heightIn(max = 210.dp).verticalScroll(rememberScrollState())) {
+                    languageCandidates.forEachIndexed { index, candidate ->
+                        Text("#${index + 1} P=${candidate.providerName} L=\"${candidate.linkLabel}\" PR=${candidate.probeLabel ?: "null"} T=\"${candidate.resultTitle}\" -> [${candidateLanguages.getOrElse(index) { listOf("Original") }.joinToString(", ")} ]", color = Color(0xFFC5C5CA), fontFamily = FontFamily.Monospace, fontSize = 10.sp, maxLines = 2)
+                    }
+                    Text("UNION=[${languageUnion.joinToString(", ")}]  COUNT=${languageCandidates.size}  SUBS=[${subtitleLanguages.joinToString(", ")} ]", color = Color(0xFFE5232E), fontFamily = FontFamily.Monospace, fontSize = 10.sp)
+                }
+            }
             if (posterUrl != null) Row(Modifier.padding(top = 14.dp), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) { AsyncImage(model = posterUrl, contentDescription = title, contentScale = ContentScale.Crop, modifier = Modifier.size(130.dp, 160.dp).clip(RoundedCornerShape(14.dp))); Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) { Text(title, color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Bold, maxLines = 2); listOfNotNull(metaYear, metaGenres.takeIf { it.isNotEmpty() }?.joinToString(", ")).takeIf { it.isNotEmpty() }?.let { Text(it.joinToString(" • "), color = secondary, maxLines = 2) }; Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) { metaRating?.let { Text("★ $it", color = Color(0xFFF5A623), maxLines = 1) }; metaAgeCert?.let { Text(it, color = body, modifier = Modifier.background(Color(0xFF2A2A2E), RoundedCornerShape(5.dp)).padding(horizontal = 6.dp, vertical = 3.dp), maxLines = 1) }; metaRuntimeText?.let { Text(it, color = body, maxLines = 1) } } } }
             Column(verticalArrangement = Arrangement.spacedBy(14.dp)) { SectionTitle(Icons.Default.Headphones, "Audio Languages", "Choose audio language"); Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) { languages.forEach { lang -> val chosen = lang == selectedLanguage; Box(Modifier.height(44.dp).clip(RoundedCornerShape(22.dp)).background(if (chosen) compactRed.copy(alpha = .16f) else cardBg).border(if (chosen) 2.dp else 1.dp, if (chosen) compactRed else Color(0xFF3A3A3E), RoundedCornerShape(22.dp)).combinedClickable(onClick = { selectedLanguage = lang }).padding(horizontal = 14.dp), contentAlignment = Alignment.Center) { Text(lang, color = Color.White, fontSize = 14.sp, fontWeight = if (chosen) FontWeight.Bold else FontWeight.Normal) } } } }
             Column(verticalArrangement = Arrangement.spacedBy(14.dp)) { SectionTitle(Icons.Default.Star, "Video Quality", "Choose quality"); if (options.isEmpty()) CircularProgressIndicator(color = compactRed) else options.chunked(4).forEach { row -> Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) { row.forEach { option -> val chosen = option.label == selectedLabel; QualityCard(option, chosen, sizeText(option), compactRed, Modifier.weight(1f), { selectedLabel = option.label }, { sourceDialog = option }) }; repeat(4 - row.size) { Spacer(Modifier.weight(1f)) } } } }
