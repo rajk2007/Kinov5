@@ -171,6 +171,7 @@ fun DownloadOptionsSheet(
     val languageUnion = buildLanguageUnion(languageCandidates)
     val detectedSubtitleLanguages = (subtitleLanguages + subtitleLanguagesForCandidates(languageCandidates)).distinct()
     LanguageUnionTrace.record(languageCandidates, candidateLanguages, languageUnion, detectedSubtitleLanguages)
+    ProviderLanguageAudit.recordLoadedCandidates(languageCandidates)
     val languageMap = remember(normalized, multiAudioLanguages, title, originalLanguage) {
         val union = linkedMapOf<String, MutableList<ExtractorLink>>()
         normalized.forEachIndexed { index, link ->

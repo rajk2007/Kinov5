@@ -92,4 +92,19 @@ class LanguageUnionTest {
         assertEquals(listOf("Original"), languagesForCandidate(candidate))
         assertTrue(languagesForCandidate(candidate).none { it == "Dual" || it == "Multi" })
     }
+
+    @Test
+    fun providerAudit_isBoundedAndCountsLoadedLanguageTokens() {
+        ProviderLanguageAudit.recordLoadedCandidates(
+            listOf(
+                LinkCandidate("HDHub4u", "720p Hindi", null, "Scene"),
+                LinkCandidate("HDHub4u", "1080p Tamil", null, "Scene"),
+            ),
+        )
+        val snapshot = ProviderLanguageAudit.snapshot()
+        assertTrue(snapshot.contains("loadedLinks=2"))
+        assertTrue(snapshot.contains("Hindi:1"))
+        assertTrue(snapshot.contains("Tamil:1"))
+        assertTrue(snapshot.lines().count { it.startsWith("sample=") } <= 5)
+    }
 }
