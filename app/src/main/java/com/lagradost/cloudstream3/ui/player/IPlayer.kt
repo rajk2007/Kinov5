@@ -124,6 +124,13 @@ data class SubtitlesUpdatedEvent(
     override val source: PlayerEventSource = PlayerEventSource.Player
 ) : PlayerEvent()
 
+/** Non-blocking UI prompt after automatic stall recovery has been exhausted. */
+data class PlayerStallGaveUpEvent(
+    val positionMs: Long,
+    val retryAction: () -> Unit,
+    override val source: PlayerEventSource = PlayerEventSource.Player,
+) : PlayerEvent()
+
 /** current player starts, asking for all other programs to shut the fuck up */
 data class RequestAudioFocusEvent(
     override val source: PlayerEventSource = PlayerEventSource.Player

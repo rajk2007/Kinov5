@@ -147,6 +147,7 @@ data class DownloadSheetSource(val provider: String, val option: QualityOption, 
 @Composable
 fun DownloadOptionsSheet(
     links: List<ExtractorLink>, title: String = "", apiName: String = "", isMovie: Boolean = false,
+    pageUrl: String? = null,
     originalLanguage: String? = null, downloadedHeights: Set<Int> = emptySet(),
     posterUrl: String? = null, metaYear: String? = null, metaGenres: List<String> = emptyList(), metaRating: String? = null,
     metaAgeCert: String? = null, metaRuntimeText: String? = null, metaSynopsis: String? = null, subtitleLanguages: List<String> = emptyList(),
@@ -154,11 +155,22 @@ fun DownloadOptionsSheet(
 ) {
     val red = Color(0xFFE50914); val bg = Color(0xFF0A0A0C); val dark = Color(0xFF1B1B1F)
     val normalized = remember(links, originalLanguage) { filterKdesaLinks(links.distinctBy { it.url }).filterNot { deadServers.any { server -> SourceGroups.serverToken(it.name, it.url).contains(server, true) } }.map { link -> if (link.effectiveQuality() != link.quality) ExtractorLink(link.source, link.name, link.url, link.referer, link.effectiveQuality(), link.headers, link.extractorData, link.type, link.audioTracks) else link } }
+    var providerPageAudit by remember(pageUrl) { mutableStateOf(ProviderPageLanguageResult("not-recorded", emptyList())) }
+    LaunchedEffect(pageUrl) {
+        ProviderLanguageAudit.beginPageFetch()
+        val pageAudit = if (pageUrl.isNullOrBlank()) {
+            ProviderPageLanguageResult("page-url-missing", emptyList())
+        } else withContext(Dispatchers.IO) {
+            ProviderPageLanguageAudit.fetch(pageUrl)
+        }
+        providerPageAudit = pageAudit
+        ProviderLanguageAudit.recordPageAudit(pageAudit)
+    }
     var multiAudioLanguages by remember { mutableStateOf<Map<ExtractorLink, List<String>>>(emptyMap()) }
     var probedQualities by remember { mutableStateOf<Map<ExtractorLink, List<ProbedQuality>>>(emptyMap()) }
     val normalizedState = rememberUpdatedState(normalized)
     LaunchedEffect(Unit) { val seen = mutableSetOf<String>(); snapshotFlow { normalizedState.value }.collect { current -> current.filter { seen.add(it.url) }.forEach { link -> launch { QualityProbe.probeAudioLanguages(link).takeIf { it.isNotEmpty() }?.let { multiAudioLanguages = multiAudioLanguages + (link to it) }; probedQualities = probedQualities + (link to QualityProbe.probeVideoQualities(link)) } } } }
-    val languageCandidates = normalized.map { link ->
+    val rawLanguageCandidates = normalized.map { link ->
         LinkCandidate(
             providerName = link.source,
             linkLabel = link.name,
@@ -166,6 +178,9 @@ fun DownloadOptionsSheet(
             resultTitle = title,
             url = link.url,
         )
+    }
+    val languageCandidates = remember(rawLanguageCandidates, providerPageAudit) {
+        ProviderPageLanguageAudit.enrichCandidates(rawLanguageCandidates, providerPageAudit)
     }
     val candidateLanguages = languageCandidates.map(::languagesForCandidate)
     val languageUnion = buildLanguageUnion(languageCandidates)

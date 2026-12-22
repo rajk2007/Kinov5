@@ -480,6 +480,7 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
                             links = links,
                             title = fullResultName?.takeIf { it.isNotBlank() } ?: loadedResponse.name,
                             apiName = apiName,
+                            pageUrl = pageUrl,
                             isMovie = loadedResponse is MovieLoadResponse,
                             originalLanguage = tmdbOriginalLanguage.value,
                             downloadedHeights = currentDownloadedHeights,

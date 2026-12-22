@@ -28,4 +28,25 @@ class DownloadOptionsSheetTest {
         )
         cases.forEach { (input, expected) -> assertEquals(input, expected, canonicalQualityTier(input)) }
     }
+
+    @Test
+    fun realScenePageFixtureRetainsAllDownloadLinksAndFiveLanguage4kCandidate() {
+        val html = javaClass.classLoader!!.getResource("scene-2026-hdhub4u.html")!!.readText()
+        val page = ProviderPageLanguageAudit.parseHtml(html, "https://new18.hdhub4u.cl/scene-2026-hindi-webrip-full-movie/")
+
+        assertEquals("ok", page.fetchStatus)
+        assertEquals(9, page.downloads.size)
+        assertEquals(mapOf("Hindi" to 9, "Kannada" to 1, "Malayalam" to 1, "Tamil" to 9, "Telugu" to 1), page.languageCounts)
+        val fiveLanguages = listOf("Hindi", "Tamil", "Telugu", "Kannada", "Malayalam").sorted()
+        assertEquals(fiveLanguages, page.downloads.last().languageTokens.sorted())
+
+        val candidate = LinkCandidate(
+            providerName = "[HDHub4u]",
+            linkLabel = "[HDHub4u] 2160p HubDrive",
+            resultTitle = "Scene (2026)",
+            url = "https://cdn.example/video-2160p.mp4",
+        )
+        val enriched = ProviderPageLanguageAudit.enrichCandidates(listOf(candidate), page).single()
+        assertEquals(fiveLanguages, languagesForCandidate(enriched).sorted())
+    }
 }

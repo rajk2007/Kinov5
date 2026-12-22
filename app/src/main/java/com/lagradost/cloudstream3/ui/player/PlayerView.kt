@@ -127,6 +127,7 @@ class PlayerView @JvmOverloads constructor(
         fun nextMirror() {}
         fun onDownload(event: DownloadEvent) {}
         fun playerError(exception: Throwable) {}
+        fun playbackStalled(positionMs: Long, retryAction: () -> Unit) {}
         /** Called after [PlayerView] finishes its own player-attached setup (MediaSession, ExoPlayer view). */
         fun playerUpdated(player: Any?) {}
         /** Called on a short single-tap on empty player area (no swipe, no double-tap). */
@@ -767,6 +768,7 @@ class PlayerView @JvmOverloads constructor(
             is TracksChangedEvent -> callbacks?.onTracksInfoChanged()
             is EmbeddedSubtitlesFetchedEvent -> callbacks?.embeddedSubtitlesFetched(event.tracks)
             is ErrorEvent -> callbacks?.playerError(event.error) ?: playerError(event.error)
+            is PlayerStallGaveUpEvent -> callbacks?.playbackStalled(event.positionMs, event.retryAction)
             is RequestAudioFocusEvent -> requestAudioFocus()
             is EpisodeSeekEvent -> when (event.offset) {
                 -1 -> callbacks?.prevEpisode()

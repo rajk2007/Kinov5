@@ -2,24 +2,23 @@ package com.lagradost.cloudstream3.ui.result
 
 import android.util.Log
 
-/**
- * V116: bounded evidence for the last provider result page as it reaches the sheet.
- * The HDHub4u extractor is an external plugin, so the app core cannot retain its raw HTML.
- */
+/** Bounded evidence for the last provider page and the candidates passed to its download sheet. */
 data class ProviderLanguageAuditSnapshot(
     val fetchStatus: String,
     val pageLinkCount: Int,
     val loadedLinkCount: Int,
     val pageLanguageCounts: Map<String, Int>,
     val loadedLanguageCounts: Map<String, Int>,
-    val samples: List<String>,
+    val pageSamples: List<String>,
+    val loadedSamples: List<String>,
 ) {
     fun format(): String = buildString {
         appendLine("=== PROVIDER LANGUAGE AUDIT (last result page) ===")
-        appendLine("fetch=$fetchStatus pageLinks=$pageLinkCount loadedLinks=$loadedLinkCount")
+        appendLine("fetch=$fetchStatus pageDownloadLinks=$pageLinkCount loadedSheetCandidates=$loadedLinkCount")
         appendLine("pageLanguages=${pageLanguageCounts.entries.joinToString(",") { "${it.key}:${it.value}" }.ifBlank { "(none)" }}")
         appendLine("loadedLanguages=${loadedLanguageCounts.entries.joinToString(",") { "${it.key}:${it.value}" }.ifBlank { "(none)" }}")
-        samples.take(5).forEach { appendLine("sample=$it") }
+        pageSamples.take(3).forEach { appendLine("page-sample=$it") }
+        loadedSamples.take(2).forEach { appendLine("loaded-sample=$it") }
     }.trimEnd()
 }
 
@@ -31,37 +30,43 @@ object ProviderLanguageAudit {
         loadedLinkCount = 0,
         pageLanguageCounts = emptyMap(),
         loadedLanguageCounts = emptyMap(),
-        samples = emptyList(),
+        pageSamples = emptyList(),
+        loadedSamples = emptyList(),
     )
 
-    fun recordLoadedCandidates(candidates: List<LinkCandidate>, fetchStatus: String = "plugin-page-loaded") {
-        val loadedCounts = candidates.flatMap { languagesForCandidate(it) }
-            .groupingBy { it }.eachCount().toSortedMap()
+    fun beginPageFetch() {
         latest = ProviderLanguageAuditSnapshot(
-            fetchStatus = fetchStatus,
-            pageLinkCount = candidates.size,
+            fetchStatus = "fetching",
+            pageLinkCount = 0,
+            loadedLinkCount = 0,
+            pageLanguageCounts = emptyMap(),
+            loadedLanguageCounts = emptyMap(),
+            pageSamples = emptyList(),
+            loadedSamples = emptyList(),
+        )
+    }
+
+    fun recordLoadedCandidates(candidates: List<LinkCandidate>) {
+        val loadedCounts = candidates.flatMap(::languagesForCandidate)
+            .groupingBy { it }.eachCount().toSortedMap()
+        latest = latest.copy(
             loadedLinkCount = candidates.size,
-            pageLanguageCounts = loadedCounts,
             loadedLanguageCounts = loadedCounts,
-            samples = candidates.take(5).map { candidate ->
-                "${candidate.linkLabel} -> ${languagesForCandidate(candidate).joinToString("+")}"
+            loadedSamples = candidates.take(2).map { candidate ->
+                "${candidate.linkLabel.take(100)} -> ${languagesForCandidate(candidate).joinToString("+")}".take(160)
             },
         )
         Log.i(TAG, latest.format())
     }
 
-    fun recordPageAudit(
-        fetchStatus: String,
-        pageLinkCount: Int,
-        pageLanguageCounts: Map<String, Int>,
-        samples: List<String> = emptyList(),
-    ) {
-        val current = latest
-        latest = current.copy(
-            fetchStatus = fetchStatus,
-            pageLinkCount = pageLinkCount,
-            pageLanguageCounts = pageLanguageCounts.toSortedMap(),
-            samples = samples.take(5),
+    fun recordPageAudit(page: ProviderPageLanguageResult) {
+        latest = latest.copy(
+            fetchStatus = page.fetchStatus,
+            pageLinkCount = page.downloads.size,
+            pageLanguageCounts = page.languageCounts,
+            pageSamples = page.downloads.take(3).map { link ->
+                "${link.sectionHeading.take(48)} | ${link.label.take(64)} | ${link.url.take(88)} | ${link.languageTokens.joinToString("+")}".take(220)
+            },
         )
         Log.i(TAG, latest.format())
     }

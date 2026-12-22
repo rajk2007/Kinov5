@@ -102,9 +102,8 @@ class LanguageUnionTest {
             ),
         )
         val snapshot = ProviderLanguageAudit.snapshot()
-        assertTrue(snapshot.contains("loadedLinks=2"))
-        assertTrue(snapshot.contains("Hindi:1"))
-        assertTrue(snapshot.contains("Tamil:1"))
-        assertTrue(snapshot.lines().count { it.startsWith("sample=") } <= 5)
+        assertTrue(snapshot.contains("loadedSheetCandidates=2"))
+        assertTrue(snapshot.contains("loadedLanguages=Hindi:1,Tamil:1"))
+        assertTrue(snapshot.lines().count { it.startsWith("loaded-sample=") } <= 2)
     }
 }

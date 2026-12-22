@@ -9,6 +9,7 @@ import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import android.util.Rational
 import android.widget.FrameLayout
@@ -136,6 +137,7 @@ const val toleranceAfterUs = 300_000L
 @OptIn(UnstableApi::class)
 class CS3IPlayer : IPlayer {
     private var playerListener: Player.Listener? = null
+    private var stallWatchdog: PlayerStallWatchdog? = null
     private var isPlaying = false
     private var exoPlayer: ExoPlayer? = null
         set(value) {
@@ -204,6 +206,7 @@ class CS3IPlayer : IPlayer {
         val keyRequestParameters: HashMap<String, String>,
     )
 
+    val isPlaybackReady: Boolean get() = exoPlayer?.playbackState == Player.STATE_READY
     override fun getDuration(): Long? = exoPlayer?.duration
     override fun getPosition(): Long? = exoPlayer?.currentPosition
     override fun getIsPlaying(): Boolean = isPlaying
@@ -392,6 +395,8 @@ class CS3IPlayer : IPlayer {
 
     override fun setPreferredAudioTrack(trackLanguage: String?, id: String?, formatIndex: Int?) {
         preferredAudioTrackLanguage = trackLanguage
+        PlayerTrace.record("audio track language=$trackLanguage id=${id ?: "auto"}")
+        Log.i("PlayerTrace", "audio track language=$trackLanguage id=${id ?: "auto"}")
         id?.let { trackId ->
             val trackFormatIndex = formatIndex ?: 0
             exoPlayer?.currentTracks?.groups
@@ -516,6 +521,8 @@ class CS3IPlayer : IPlayer {
      * */
     override fun setPreferredSubtitles(subtitle: SubtitleData?): Boolean {
         Log.i(TAG, "setPreferredSubtitles init $subtitle")
+        PlayerTrace.record("subtitle selection language=${subtitle?.languageCode ?: "none"} origin=${subtitle?.origin ?: "none"}")
+        Log.i("PlayerTrace", "subtitle selection language=${subtitle?.languageCode ?: "none"} origin=${subtitle?.origin ?: "none"}")
         currentSubtitles = subtitle
         val trackSelector = exoPlayer?.trackSelector as? DefaultTrackSelector ?: return false
         // Disable subtitles if null
@@ -609,6 +616,8 @@ class CS3IPlayer : IPlayer {
 
     private fun releasePlayer(saveTime: Boolean = true) {
         Log.i(TAG, "releasePlayer")
+        stallWatchdog?.stop()
+        stallWatchdog = null
         eventLooperIndex += 1
         if (saveTime)
             updatedTime()
@@ -931,6 +940,8 @@ class CS3IPlayer : IPlayer {
     }
 
     override fun seekTo(time: Long, source: PlayerEventSource) {
+        PlayerTrace.record("seek to=$time source=$source")
+        Log.i("PlayerTrace", "seek to=$time source=$source")
         if (isMediaSeekable) {
             updatedTime(time, source)
             exoPlayer?.seekTo(time)
@@ -950,6 +961,10 @@ class CS3IPlayer : IPlayer {
 
     override fun handleEvent(event: CSPlayerEvent, source: PlayerEventSource) {
         Log.i(TAG, "handleEvent ${event.name}")
+        if (event == CSPlayerEvent.Play || event == CSPlayerEvent.Pause) {
+            PlayerTrace.record("${event.name.lowercase()} source=$source position=${exoPlayer?.currentPosition ?: 0}")
+            Log.i("PlayerTrace", "${event.name.lowercase()} source=$source position=${exoPlayer?.currentPosition ?: 0}")
+        }
         try {
             exoPlayer?.apply {
                 when (event) {
@@ -1463,9 +1478,24 @@ class CS3IPlayer : IPlayer {
             LiveHelper.registerPlayer(exoPlayer)
 
             exoPlayer?.addListener(object : Player.Listener {
+                private var tracedStateSince = SystemClock.elapsedRealtime()
+
+                override fun onPositionDiscontinuity(
+                    oldPosition: Player.PositionInfo,
+                    newPosition: Player.PositionInfo,
+                    reason: Int,
+                ) {
+                    PlayerTrace.record("seek to=${newPosition.positionMs} from=${oldPosition.positionMs} reason=$reason")
+                    Log.i("PlayerTrace", "seek to=${newPosition.positionMs} from=${oldPosition.positionMs} reason=$reason")
+                }
+
                 override fun onTracksChanged(tracks: Tracks) {
                     safe {
                         val textTracks = tracks.groups.filter { it.type == TRACK_TYPE_TEXT }
+                        val audioCount = tracks.groups.filter { it.type == TRACK_TYPE_AUDIO }.sumOf { it.mediaTrackGroup.length }
+                        val textCount = textTracks.sumOf { it.mediaTrackGroup.length }
+                        PlayerTrace.record("tracks changed audio=$audioCount subtitles=$textCount")
+                        Log.i("PlayerTrace", "tracks changed audio=$audioCount subtitles=$textCount")
 
                         playerSelectedSubtitleTracks =
                             textTracks.map { group ->
@@ -1560,6 +1590,8 @@ class CS3IPlayer : IPlayer {
                 }
 
                 override fun onPlayerError(error: PlaybackException) {
+                    PlayerTrace.record("error code=${error.errorCode} name=${error.errorCodeName} message=${error.message.orEmpty().take(100)}")
+                    Log.e("PlayerTrace", "error code=${error.errorCode} name=${error.errorCodeName}", error)
                     // If the Network fails then ignore the exception if the duration is set.
                     // This is to switch mirrors automatically if the stream has not been fetched, but
                     // allow playing the buffer without internet as then the duration is fetched.
@@ -1614,6 +1646,18 @@ class CS3IPlayer : IPlayer {
 
                 override fun onPlaybackStateChanged(playbackState: Int) {
                     super.onPlaybackStateChanged(playbackState)
+                    val now = SystemClock.elapsedRealtime()
+                    val stateName = when (playbackState) {
+                        Player.STATE_IDLE -> "IDLE"
+                        Player.STATE_BUFFERING -> "BUFFERING"
+                        Player.STATE_READY -> "READY"
+                        Player.STATE_ENDED -> "ENDED"
+                        else -> "UNKNOWN"
+                    }
+                    val priorDuration = now - tracedStateSince
+                    PlayerTrace.record("state=$stateName priorStateDurationMs=$priorDuration position=${exoPlayer?.currentPosition ?: 0}")
+                    Log.i("PlayerTrace", "state=$stateName priorStateDurationMs=$priorDuration position=${exoPlayer?.currentPosition ?: 0}")
+                    tracedStateSince = now
                     when (playbackState) {
                         Player.STATE_READY -> {
 
@@ -1657,6 +1701,15 @@ class CS3IPlayer : IPlayer {
                     updatedTime(source = PlayerEventSource.Player)
                 }
             }.also { playerListener = it })
+            stallWatchdog?.stop()
+            stallWatchdog = exoPlayer?.let { activePlayer ->
+                PlayerStallWatchdog(activePlayer) { position ->
+                    val watchdog = stallWatchdog
+                    event(PlayerStallGaveUpEvent(position, retryAction = {
+                        watchdog?.retryAt(position)
+                    }))
+                }.also { it.start() }
+            }
         } catch (t: Throwable) {
             Log.e(TAG, "loadExo error", t)
             event(ErrorEvent(t))

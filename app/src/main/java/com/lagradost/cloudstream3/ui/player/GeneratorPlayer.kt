@@ -45,6 +45,7 @@ import androidx.media3.ui.PlayerNotificationManager.MediaDescriptionAdapter
 import androidx.preference.PreferenceManager
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
+import com.google.android.material.snackbar.Snackbar
 import com.lagradost.cloudstream3.APIHolder.getApiFromNameNull
 import com.lagradost.cloudstream3.CloudStreamApp
 import com.lagradost.cloudstream3.CloudStreamApp.Companion.setKey
@@ -180,6 +181,8 @@ class GeneratorPlayer : FullScreenPlayer() {
     private var currentSelectedSubtitles: SubtitleData? = null
     /** User intent captured while embedded/online subtitle tracks are still loading. */
     private var pendingSubtitleToggle: Boolean? = null
+    private val subtitleToggleQueue = SubtitleToggleApplyQueue()
+    private var subtitleToggleTimeoutJob: Job? = null
     private val currentMeta: Any? get() = viewModel.state.generatorState?.meta
 
     private fun filterKdesaSourceLinks(
@@ -337,6 +340,8 @@ class GeneratorPlayer : FullScreenPlayer() {
                 match?.let { player.setPreferredAudioTrack(it.language, it.id, it.formatIndex) }
             }
         }
+        resolvePendingSubtitleToggle()
+        updateSubtitleTrackLoading()
         updatePlayerInfo()
     }
 
@@ -345,10 +350,80 @@ class GeneratorPlayer : FullScreenPlayer() {
         if (player.getIsPlaying()) {
             viewModel.forceClearCache = false
         }
+        resolvePendingSubtitleToggle()
+        updateSubtitleTrackLoading()
     }
 
     private fun noSubtitles(): Boolean {
         return setSubtitles(null, true)
+    }
+
+    private fun subtitleTracksReady(subtitles: Set<SubtitleData> = viewModel.state.subtitles): Boolean =
+        subtitles.isNotEmpty() ||
+            (player as? CS3IPlayer)?.getVideoTracks()?.allTextTracks?.isNotEmpty() == true
+
+    private fun updateSubtitleTrackLoading() {
+        val playbackReady = (player as? CS3IPlayer)?.isPlaybackReady ?: true
+        (selectSourceDialog as? KinoTrackSheetDialog)?.setSubtitleToggleLoading(
+            subtitleToggleQueue.hasPendingIntent || (!subtitleTracksReady() && !playbackReady),
+        )
+    }
+
+    private fun applyQueuedSubtitleIntent(
+        enabled: Boolean,
+        subtitles: Set<SubtitleData>,
+    ): Boolean {
+        val selected = if (!enabled) null else currentSelectedSubtitles?.takeIf { it in subtitles }
+            ?: getAutoSelectSubtitle(subtitles, settings = true, downloads = true)
+            ?: subtitles.firstOrNull()
+            ?: return false
+        val position = player.getPosition()
+        val requiresReload = setSubtitles(selected, userInitiated = true)
+        currentSelectedSubtitles = selected
+        if (requiresReload && viewModel.generator !is DownloadFileGenerator) {
+            context?.let { ctx ->
+                player.saveData()
+                player.reloadPlayer(ctx)
+                player.handleEvent(CSPlayerEvent.Play)
+                position?.let(player::seekTo)
+            }
+        }
+        PlayerTrace.record("subtitle applied enabled=$enabled language=${selected?.languageCode ?: "none"}")
+        return true
+    }
+
+    private fun scheduleSubtitleToggleTimeout(sheet: KinoTrackSheetDialog) {
+        subtitleToggleTimeoutJob?.cancel()
+        subtitleToggleTimeoutJob = viewModel.viewModelScope.launch {
+            delay(10_000L)
+            if (subtitleToggleQueue.hasPendingIntent) {
+                val failed = subtitleToggleQueue.cancelPending()
+                pendingSubtitleToggle = null
+                sheet.setSubtitleToggleLoading(false)
+                sheet.refreshSubtitleState(failed.optimisticEnabled)
+                Log.w("SubtitleToggle", "failed timeout desired=${failed.desiredEnabled} confirmed=${subtitleToggleQueue.confirmedEnabled}")
+                PlayerTrace.record("subtitle toggle failed timeout desired=${failed.desiredEnabled}")
+            }
+        }
+    }
+
+    private fun resolvePendingSubtitleToggle() {
+        if (!subtitleToggleQueue.hasQueuedIntent || !subtitleTracksReady()) return
+        if ((player as? CS3IPlayer)?.isPlaybackReady != true) return
+        val sheet = selectSourceDialog as? KinoTrackSheetDialog ?: return
+        val desired = pendingSubtitleToggle ?: true
+        val decision = subtitleToggleQueue.tracksReady(hasTracks = true) ?: return
+        if (decision.action != SubtitleToggleAction.APPLY) return
+        val applied = applyQueuedSubtitleIntent(desired, viewModel.state.subtitles)
+        subtitleToggleQueue.complete(desired, applied)
+        pendingSubtitleToggle = null
+        subtitleToggleTimeoutJob?.cancel()
+        sheet.setSubtitleToggleLoading(false)
+        sheet.refreshSubtitleState(subtitleToggleQueue.optimisticEnabled)
+        if (applied && desired) currentSelectedSubtitles?.let(sheet::refreshSubtitleSelection)
+        val outcome = if (applied) "applied" else "failed"
+        Log.i("SubtitleToggle", "$outcome queued enabled=$desired confirmed=${subtitleToggleQueue.confirmedEnabled}")
+        PlayerTrace.record("subtitle toggle $outcome queued enabled=$desired confirmed=${subtitleToggleQueue.confirmedEnabled}")
     }
 
     private fun getPos(): Long {
@@ -624,6 +699,9 @@ class GeneratorPlayer : FullScreenPlayer() {
 
         uiReset()
         currentSelectedLink = link
+        val traceSource = link.first?.name ?: link.second?.name.orEmpty()
+        PlayerTrace.record("source change label=${traceSource.take(100)}")
+        Log.i("PlayerTrace", "source change label=${traceSource.take(100)}")
         // V68: remember which source group this link belongs to — the
         // track cache records the player's real tracks under it, and the
         // quality sheet offers the group's siblings. Key shape matches
@@ -1145,6 +1223,9 @@ class GeneratorPlayer : FullScreenPlayer() {
         try {
             currentSelectedSubtitles = player.getCurrentPreferredSubtitle()
             var subtitleSelection = currentSelectedSubtitles
+            subtitleToggleTimeoutJob?.cancel()
+            pendingSubtitleToggle = null
+            subtitleToggleQueue.sync(subtitleSelection != null)
             val availableSubtitles = sortSubs(viewModel.state.subtitles)
                 .filterNot {
                     it.origin == SubtitleOrigin.URL &&
@@ -1184,6 +1265,8 @@ class GeneratorPlayer : FullScreenPlayer() {
                 selectedAudio = tracks.currentAudioTrack,
                 selectedSubtitle = subtitleSelection,
                 initialSubtitlesEnabled = subtitleSelection != null,
+                initialSubtitleLoading = !subtitleTracksReady() &&
+                    (player as? CS3IPlayer)?.isPlaybackReady == false,
                 initialSubtitles = initialSubtitles,
                 onAudioSelected = { track ->
                     player.setPreferredAudioTrack(track.language, track.id, track.formatIndex)
@@ -1198,27 +1281,54 @@ class GeneratorPlayer : FullScreenPlayer() {
                     sheet.refreshSubtitleSelection(subtitle)
                 },
                 onSubtitlesToggled = { enabled ->
-                    if (!enabled) {
-                        pendingSubtitleToggle = null
-                        subtitleSelection = currentSelectedSubtitles ?: subtitleSelection
-                        noSubtitles()
-                        sheet.refreshSubtitleState(false)
-                        true
-                    } else {
-                        val restored = subtitleSelection
-                            ?: getAutoSelectSubtitle(viewModel.state.subtitles, settings = true, downloads = true)
-                            ?: viewModel.state.subtitles.firstOrNull()
-                        if (restored != null) {
-                            pendingSubtitleToggle = null
-                            setSubtitles(restored, true)
-                            currentSelectedSubtitles = restored
-                            subtitleSelection = restored
-                            sheet.refreshSubtitleSelection(restored)
-                            true
-                        } else {
-                            pendingSubtitleToggle = true
+                    Log.i("SubtitleToggle", "tap enabled=$enabled tracksReady=${subtitleTracksReady()}")
+                    PlayerTrace.record("subtitle toggle tap enabled=$enabled")
+                    if (enabled && subtitleSelection != null) currentSelectedSubtitles = subtitleSelection
+                    if (!enabled) subtitleSelection = currentSelectedSubtitles ?: subtitleSelection
+                    val decision = subtitleToggleQueue.request(
+                        enabled,
+                        tracksReady = subtitleTracksReady() || !enabled,
+                    )
+                    when (decision.action) {
+                        SubtitleToggleAction.QUEUED -> {
+                            pendingSubtitleToggle = enabled
                             sheet.setSubtitleToggleLoading(true)
-                            sheet.refreshSubtitleState(false)
+                            sheet.refreshSubtitleState(decision.optimisticEnabled)
+                            Log.i("SubtitleToggle", "queued enabled=$enabled")
+                            PlayerTrace.record("subtitle toggle queued enabled=$enabled")
+                            scheduleSubtitleToggleTimeout(sheet)
+                            true
+                        }
+                        SubtitleToggleAction.APPLY -> {
+                            val applied = applyQueuedSubtitleIntent(enabled, viewModel.state.subtitles)
+                            subtitleToggleQueue.complete(enabled, applied)
+                            if (applied) {
+                                pendingSubtitleToggle = null
+                                subtitleToggleTimeoutJob?.cancel()
+                                sheet.setSubtitleToggleLoading(false)
+                                if (enabled) {
+                                    currentSelectedSubtitles?.let {
+                                        subtitleSelection = it
+                                        sheet.refreshSubtitleSelection(it)
+                                    }
+                                } else sheet.refreshSubtitleState(false)
+                            } else {
+                                sheet.refreshSubtitleState(subtitleToggleQueue.optimisticEnabled)
+                            }
+                            val outcome = if (applied) "applied" else "failed"
+                            Log.i("SubtitleToggle", "$outcome enabled=$enabled confirmed=${subtitleToggleQueue.confirmedEnabled}")
+                            PlayerTrace.record("subtitle toggle $outcome enabled=$enabled confirmed=${subtitleToggleQueue.confirmedEnabled}")
+                            applied
+                        }
+                        SubtitleToggleAction.NO_OP -> {
+                            sheet.refreshSubtitleState(decision.optimisticEnabled)
+                            Log.i("SubtitleToggle", "confirmed enabled=${decision.optimisticEnabled}")
+                            true
+                        }
+                        SubtitleToggleAction.FAILED -> {
+                            sheet.refreshSubtitleState(decision.optimisticEnabled)
+                            Log.w("SubtitleToggle", "failed enabled=$enabled confirmed=${subtitleToggleQueue.confirmedEnabled}")
+                            PlayerTrace.record("subtitle toggle failed enabled=$enabled")
                             false
                         }
                     }
@@ -1381,6 +1491,16 @@ class GeneratorPlayer : FullScreenPlayer() {
             Log.e("KinoMerge", "swapToSibling failed: ${error.message}")
         }
     }
+    override fun playbackStalled(positionMs: Long, retryAction: () -> Unit) {
+        val root = playerBinding?.root ?: return
+        Snackbar.make(root, "Playback stalled — tap to retry", Snackbar.LENGTH_INDEFINITE)
+            .setAction("Retry") {
+                PlayerTrace.record("retry tap position=$positionMs")
+                retryAction()
+            }
+            .show()
+    }
+
     override fun playerError(exception: Throwable) {
         val currentUrl =
             currentSelectedLink?.let { it.first?.url ?: it.second?.uri?.toString() } ?: "unknown"
@@ -1594,7 +1714,7 @@ class GeneratorPlayer : FullScreenPlayer() {
     private fun getAutoSelectSubtitle(
         subtitles: Set<SubtitleData>, settings: Boolean, downloads: Boolean
     ): SubtitleData? {
-        val langCode = preferredAutoSelectSubtitles ?: return null
+        val langCode = preferredAutoSelectSubtitles?.takeIf { it.isNotBlank() } ?: return null
         if (downloads) {
             sortSubs(subtitles).firstOrNull {
                 it.origin == SubtitleOrigin.DOWNLOADED_FILE && it.matchesLanguageCode(
@@ -1654,10 +1774,11 @@ class GeneratorPlayer : FullScreenPlayer() {
             Log.i(TAG, "Keeping currently selected downloaded subtitle=${current.name}")
             return
         }
-        val sub =
-            getAutoSelectSubtitle(viewModel.state.subtitles, settings = false, downloads = true)
-                ?: viewModel.state.subtitles.firstOrNull { it.origin == SubtitleOrigin.DOWNLOADED_FILE }
-                ?: return
+        val sub = getAutoSelectSubtitle(
+            viewModel.state.subtitles,
+            settings = false,
+            downloads = true,
+        ) ?: return
         val ctx = context ?: return
         if (!setSubtitles(sub, false)) {
             Log.i(TAG, "Downloaded subtitle=${sub.name} could not be selected")
@@ -1671,6 +1792,10 @@ class GeneratorPlayer : FullScreenPlayer() {
 
     private fun autoSelectSubtitles() {
         //Log.i(TAG, "autoSelectSubtitles")
+        if (preferredAutoSelectSubtitles == "") {
+            Log.i(TAG, "Subtitle auto-selection skipped: explicit None preference")
+            return
+        }
         safe {
             if (!autoSelectFromSettings()) {
                 autoSelectFromDownloads()
@@ -2134,21 +2259,12 @@ class GeneratorPlayer : FullScreenPlayer() {
             if (instance != viewModel.state.instance) return@observe // Outdated observe
             player.setActiveSubtitles(subtitles)
             Log.i(TAG, "Subtitle list updated count=${subtitles.size} downloaded=${subtitles.count { it.origin == SubtitleOrigin.DOWNLOADED_FILE }}")
-            val pendingEnable = pendingSubtitleToggle == true
-            if (pendingEnable && subtitles.isNotEmpty()) {
-                val restored = getAutoSelectSubtitle(subtitles, settings = true, downloads = true)
-                    ?: subtitles.firstOrNull()
-                if (restored != null) {
-                    pendingSubtitleToggle = null
-                    setSubtitles(restored, true)
-                    currentSelectedSubtitles = restored
-                    (selectSourceDialog as? KinoTrackSheetDialog)?.refreshSubtitleSelection(restored)
-                    (selectSourceDialog as? KinoTrackSheetDialog)?.setSubtitleToggleLoading(false)
-                    Log.i(TAG, "Applied queued subtitle enable=${restored.name}")
-                }
-            } else if (!pendingEnable) {
+            if (subtitleToggleQueue.hasQueuedIntent) {
+                resolvePendingSubtitleToggle()
+            } else {
                 autoSelectSubtitles()
             }
+            updateSubtitleTrackLoading()
         }
         observe(viewModel.loadingLinks) { (loading, instance) ->
             if (instance != viewModel.state.instance) return@observe // Outdated observe

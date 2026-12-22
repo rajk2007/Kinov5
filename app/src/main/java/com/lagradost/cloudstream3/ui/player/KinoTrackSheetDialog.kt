@@ -13,6 +13,7 @@ import android.view.ViewGroup
 import android.view.Window
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.Switch
 import android.widget.TextView
@@ -36,6 +37,7 @@ class KinoTrackSheetDialog(
     private val selectedVideo: VideoTrack? = null,
     private val selectedSubtitle: SubtitleData? = null,
     private val initialSubtitlesEnabled: Boolean = true,
+    private val initialSubtitleLoading: Boolean = false,
     private val sources: List<VideoLink> = emptyList(),
     /** V68: grouped, labeled rows from SmartMergeManager; empty when the
      *  merge is OFF — the sheet then renders the plain V67 list. */
@@ -70,7 +72,9 @@ class KinoTrackSheetDialog(
     private var currentVideo: VideoTrack? = selectedVideo
     private var currentSubtitle: SubtitleData? = selectedSubtitle
     private var subtitlesEnabled: Boolean = initialSubtitlesEnabled
+    private var subtitleInfoLoading: Boolean = initialSubtitleLoading
     private var subtitleToggle: Switch? = null
+    private var subtitleLoadingTick: ProgressBar? = null
     private val qualityRows = mutableListOf<Pair<VideoTrack, View>>()
     private val subtitleRows = mutableListOf<Pair<SubtitleData, View>>()
     private var lastUserTapAt = 0L
@@ -231,6 +235,7 @@ class KinoTrackSheetDialog(
         subtitleRows.clear()
 
         binding.subtitleToggleRow.removeAllViews()
+        subtitleLoadingTick = null
         val label = TextView(context).apply {
             text = "Subtitles"
             setTextColor(white)
@@ -238,8 +243,16 @@ class KinoTrackSheetDialog(
             setTypeface(typeface, android.graphics.Typeface.BOLD)
             layoutParams = LinearLayout.LayoutParams(0, dp(44), 1f)
         }
+        val loadingTick = ProgressBar(context, null, android.R.attr.progressBarStyleSmall).apply {
+            isIndeterminate = true
+            indeterminateTintList = ColorStateList.valueOf(red)
+            visibility = View.GONE
+        }
+        subtitleLoadingTick = loadingTick
+        loadingTick.visibility = if (subtitleInfoLoading) View.VISIBLE else View.GONE
         val toggle = Switch(context).apply {
             isChecked = subtitlesEnabled
+            isEnabled = true
             buttonTintList = ColorStateList.valueOf(red)
             setOnCheckedChangeListener { _, checked ->
                 if (onSubtitlesToggled(checked)) refreshSubtitleState(checked)
@@ -248,6 +261,7 @@ class KinoTrackSheetDialog(
         }
         subtitleToggle = toggle
         binding.subtitleToggleRow.addView(label)
+        binding.subtitleToggleRow.addView(loadingTick, LinearLayout.LayoutParams(dp(14), dp(14)).apply { marginEnd = dp(8) })
         binding.subtitleToggleRow.addView(toggle)
         binding.sheetContent.alpha = if (subtitlesEnabled) 1f else .45f
         binding.sheetContent.isEnabled = subtitlesEnabled
@@ -360,11 +374,13 @@ class KinoTrackSheetDialog(
     }
 
     fun setSubtitleToggleLoading(loading: Boolean) {
+        subtitleInfoLoading = loading
         subtitleToggle?.let { toggle ->
-            toggle.isEnabled = !loading
-            toggle.contentDescription = if (loading) "Loading subtitles" else "Subtitles"
-            toggle.alpha = if (loading) 0.6f else 1f
+            toggle.isEnabled = true
+            toggle.contentDescription = if (loading) "Subtitles, track information loading" else "Subtitles"
+            toggle.alpha = 1f
         }
+        subtitleLoadingTick?.visibility = if (loading) View.VISIBLE else View.GONE
     }
 
     /**

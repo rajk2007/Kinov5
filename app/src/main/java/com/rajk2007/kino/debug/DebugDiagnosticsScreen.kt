@@ -14,6 +14,8 @@ import android.text.TextPaint
 import com.lagradost.cloudstream3.BuildConfig
 import com.lagradost.cloudstream3.CloudStreamApp
 import com.lagradost.cloudstream3.ui.result.LanguageUnionTrace
+import com.lagradost.cloudstream3.ui.result.ProviderLanguageAudit
+import com.lagradost.cloudstream3.ui.player.PlayerTrace
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -456,6 +458,12 @@ private fun buildDiagnosticDump(
     appendLine("=== LANGUAGE UNION TRACE (last download sheet) ===")
     appendLine(LanguageUnionTrace.snapshot())
     appendLine()
+    appendLine("=== PROVIDER LANGUAGE AUDIT (last result page) ===")
+    appendLine(ProviderLanguageAudit.snapshot())
+    appendLine()
+    appendLine("=== PLAYER TRACE (last playback) ===")
+    appendLine(PlayerTrace.snapshot())
+    appendLine()
     appendLine("=== LOGCAT (filtered; current process only) ===")
     appendLine(logcatText)
     appendLine()
@@ -583,7 +591,8 @@ private val FILTER_TAGS = listOf(
     "Download", "DirectDownload",
     "SIZE", "SIZE_FINAL", "BW_SOURCE", "SUBS", "DL_404", "TRACE_HLS", "QualityProbe",
     "KinoMerge", "ExceptionHandler", "KinoHero", "AndroidRuntime", "System.err", "KINO_HOME",
-    "QUALITY_UI", "KinoCrashHandler", "FATAL", "KinoLifecycle", "KinoWorker", "KINO_HOME_LOOP",
+    "QUALITY_UI", "ProviderLanguageAudit", "KinoCrashHandler", "FATAL", "KinoLifecycle", "KinoWorker", "KINO_HOME_LOOP",
+    "PlayerTrace", "PlayerStall", "SubtitleToggle",
 )
 
 /* ═══════════════════════════════════════════════════════════════════════════
