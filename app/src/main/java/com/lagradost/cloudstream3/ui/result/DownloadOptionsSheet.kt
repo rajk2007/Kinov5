@@ -35,6 +35,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.animation.animateContentSize
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
@@ -60,6 +62,7 @@ import java.net.URL
 private val deadServers = listOf("10gbps", "10 gbps")
 private const val MIN_REAL_FILE_SIZE_BYTES = 1_000_000L
 private val languageVocabulary = listOf("hindi", "english", "tamil", "telugu", "malayalam", "kannada", "bengali", "marathi", "gujarati", "punjabi", "urdu", "arabic", "french", "german", "spanish", "japanese", "korean", "chinese", "russian", "italian", "portuguese", "turkish", "thai", "indonesian")
+private enum class SizeProbeState { PROBING, UNAVAILABLE }
 
 private suspend fun getActualFileSize(link: ExtractorLink): Long? = withContext(Dispatchers.IO) {
     runCatching {
@@ -83,6 +86,16 @@ private suspend fun getActualFileSize(link: ExtractorLink): Long? = withContext(
 
 fun parseQualityFromLegacyName(name: String): String? = Regex("""\.(\d{3,4}p)$""", RegexOption.IGNORE_CASE).find(name)?.groupValues?.get(1)
 fun parseSizeFromLegacyName(name: String): String? = Regex("""(\d+\.?\d*\s*(?:GB|MB|KB))""", RegexOption.IGNORE_CASE).find(name)?.groupValues?.get(1)
+private fun parseLabelSizeBytes(name: String): Long? = parseSizeFromLegacyName(name)?.let { raw ->
+    val match = Regex("""(\d+(?:\.\d+)?)\s*(GB|MB|KB)""", RegexOption.IGNORE_CASE).find(raw) ?: return@let null
+    val amount = match.groupValues[1].toDoubleOrNull() ?: return@let null
+    val multiplier = when (match.groupValues[2].uppercase()) {
+        "GB" -> 1024.0 * 1024.0 * 1024.0
+        "MB" -> 1024.0 * 1024.0
+        else -> 1024.0
+    }
+    (amount * multiplier).toLong().takeIf { it > 0L }
+}
 fun parseLegacyLinkName(name: String): Pair<String?, String?> = (parseQualityFromLegacyName(name) ?: parseQualityFromLinkName(name)) to parseSizeFromLegacyName(name)
 fun parseKdesaLanguage(name: String): String? = Regex("""Orion\s*[·•.]\s*([A-Za-z][\w-]*)""", RegexOption.IGNORE_CASE).find(name)?.groupValues?.getOrNull(1)?.replaceFirstChar { it.uppercaseChar() }
 fun parseKdesaQuality(name: String): String? = Regex("""\b(\d{3,4}p)\b""", RegexOption.IGNORE_CASE).find(name)?.groupValues?.get(1)
@@ -210,26 +223,95 @@ fun DownloadOptionsSheet(
     }
     var options by remember { mutableStateOf(emptyList<QualityOption>()) }; LaunchedEffect(selectedLanguage, probedQualities, languageMap) { options = qualityOptionsFor(selectedLanguage) }
     var selectedLabel by remember { mutableStateOf("1080p") }; LaunchedEffect(options) { selectedLabel = if (options.any { it.label == selectedLabel }) selectedLabel else options.firstOrNull { it.label == "1080p" }?.label ?: options.filter { it.height < 1080 }.maxByOrNull { it.height }?.label ?: options.firstOrNull()?.label.orEmpty() }
-    val selectedOption = options.firstOrNull { it.label == selectedLabel } ?: options.firstOrNull(); val measuredSizes = remember { mutableStateMapOf<String, Long>() }; val sampledIds = remember { mutableStateOf(emptySet<String>()) }
-    LaunchedEffect(selectedLanguage, options) { coroutineScope { options.filter { it.id !in sampledIds.value }.map { option -> launch { val size = withTimeoutOrNull(5_000) { if (getActualLinkType(option.link) == "HLS") QualityProbe.sampleVariantSize(option.link, option.variantUrl) else getActualFileSize(option.link) }; if (size != null && size > MIN_REAL_FILE_SIZE_BYTES) measuredSizes[option.id] = size; sampledIds.value += option.id; android.util.Log.d("QUALITY_UI", "size sampled/settled id=${option.id} sampled=${size != null}") } }.joinAll() } }
-    fun download(option: QualityOption) { val hls = getActualLinkType(option.link) == "HLS"; val url = if (hls) cleanDownloadUrl(option.link.url) else cleanDownloadUrl(option.variantUrl); val link = if (url != option.link.url || !hls) ExtractorLink(option.link.source, option.link.name, url, option.link.referer, option.height, option.link.headers, option.variantUrl, option.link.type, option.link.audioTracks) else option.link; onDownload(link, option.height, measuredSizes[option.id] ?: option.estimatedSizeBytes ?: 0L) }
+    val selectedOption = options.firstOrNull { it.label == selectedLabel } ?: options.firstOrNull()
+    val measuredSizes = remember { mutableStateMapOf<String, Long>() }
+    val sampledIds = remember { mutableStateOf(emptySet<String>()) }
+    val sizeProbeStates = remember { mutableStateMapOf<String, SizeProbeState>() }
+    LaunchedEffect(selectedLanguage, options) {
+        coroutineScope {
+            options.filter {
+                it.id !in sampledIds.value && parseSizeFromLegacyName(it.link.name) == null
+            }.map { option ->
+                launch {
+                    sizeProbeStates[option.id] = SizeProbeState.PROBING
+                    var size: Long? = null
+                    var attempts = 0
+                    repeat(2) {
+                        if (size == null) {
+                            attempts += 1
+                            size = withTimeoutOrNull(5_000L) {
+                                if (getActualLinkType(option.link) == "HLS") {
+                                    // A master-playlist bandwidth estimate is not a measured file size.
+                                    if (option.variantUrl != option.link.url) {
+                                        QualityProbe.sampleVariantSize(option.link, option.variantUrl)
+                                    } else null
+                                } else getActualFileSize(option.link)
+                            }?.takeIf { it > MIN_REAL_FILE_SIZE_BYTES }
+                        }
+                    }
+                    if (size != null) {
+                        measuredSizes[option.id] = size!!
+                        sizeProbeStates.remove(option.id)
+                    } else {
+                        sizeProbeStates[option.id] = SizeProbeState.UNAVAILABLE
+                    }
+                    sampledIds.value += option.id
+                    android.util.Log.d("QUALITY_UI", "size settled id=${option.id} attempts=$attempts available=${size != null}")
+                }
+            }.joinAll()
+        }
+    }
+    fun download(option: QualityOption) {
+        val hls = getActualLinkType(option.link) == "HLS"
+        val url = if (hls) cleanDownloadUrl(option.link.url) else cleanDownloadUrl(option.variantUrl)
+        val link = if (url != option.link.url || !hls) ExtractorLink(
+            option.link.source, option.link.name, url, option.link.referer, option.height,
+            option.link.headers, option.variantUrl, option.link.type, option.link.audioTracks,
+        ) else option.link
+        val sizeBytes = parseLabelSizeBytes(option.link.name)
+            ?: measuredSizes[option.id]
+            ?: 0L
+        onDownload(link, option.height, sizeBytes)
+    }
     var sourceDialog by remember { mutableStateOf<QualityOption?>(null) }
     var languageDialog by remember { mutableStateOf(false) }
     var bottomBarHeightPx by remember { mutableIntStateOf(0) }
     val bottomBarInset = with(LocalDensity.current) { bottomBarHeightPx.toDp() } + 16.dp
-    fun sizeText(option: QualityOption): String = measuredSizes[option.id]?.let(::formatFileSize)
-        ?: option.estimatedSizeBytes?.takeIf { it > MIN_REAL_FILE_SIZE_BYTES }?.let(::formatFileSize)
-        ?: parseSizeFromLegacyName(option.link.name)?.let { it.replace(Regex("\\s+"), " ") }
-        ?: "Size N/A"
+    fun probeSizeText(option: QualityOption): String? = measuredSizes[option.id]?.let(::formatFileSize)
+    fun sizeText(option: QualityOption): String = parseSizeFromLegacyName(option.link.name)
+        ?.replace(Regex("\\s+"), " ")
+        ?: probeSizeText(option)
+        ?: if (sizeProbeStates[option.id] == SizeProbeState.PROBING || option.id !in sampledIds.value) "Checking size…" else "Size unavailable"
+    fun summarySizeText(option: QualityOption?): String = option?.let {
+        parseSizeFromLegacyName(it.link.name)?.replace(Regex("\\s+"), " ")
+            ?: probeSizeText(it)
+    } ?: "Size N/A"
     val compactRed = Color(0xFFE5232E); val cardBg = Color(0xFF101013); val secondary = Color(0xFF9A9AA0); val body = Color(0xFFC5C5CA)
-    Column(Modifier.fillMaxSize().clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)).background(Color(0xFF0D0D10))) {
-        Box(Modifier.fillMaxWidth().padding(top = 16.dp), contentAlignment = Alignment.Center) { Box(Modifier.size(56.dp, 5.dp).clip(RoundedCornerShape(8.dp)).background(Color.White.copy(alpha = .6f))) }
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val maxSheetHeight = maxHeight * .9f
+        val maxSheetHeightPx = with(LocalDensity.current) { maxSheetHeight.roundToPx() }
+        var topBarHeightPx by remember { mutableIntStateOf(0) }
+        var contentNaturalHeightPx by remember { mutableIntStateOf(0) }
+        val contentViewportBudgetPx = (maxSheetHeightPx - topBarHeightPx - bottomBarHeightPx).coerceAtLeast(0)
+        val contentNeedsScroll = contentNaturalHeightPx > contentViewportBudgetPx && contentViewportBudgetPx > 0
         Column(
-            Modifier.weight(1f)
-                .verticalScroll(rememberScrollState())
-                .padding(start = 16.dp, end = 16.dp, bottom = bottomBarInset),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            Modifier.fillMaxWidth().heightIn(max = maxSheetHeight)
+                .clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
+                .background(Color(0xFF0D0D10)),
         ) {
+            Box(
+                Modifier.fillMaxWidth().padding(top = 16.dp).onSizeChanged { topBarHeightPx = it.height },
+                contentAlignment = Alignment.Center,
+            ) { Box(Modifier.size(56.dp, 5.dp).clip(RoundedCornerShape(8.dp)).background(Color.White.copy(alpha = .6f))) }
+            Column(
+                Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
+            ) {
+                Column(
+                    Modifier.fillMaxWidth()
+                        .padding(start = 16.dp, end = 16.dp, bottom = if (contentNeedsScroll) bottomBarInset else 0.dp)
+                        .onSizeChanged { contentNaturalHeightPx = it.height },
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
             if (posterUrl != null) Row(
                 Modifier.padding(top = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(14.dp),
@@ -286,25 +368,33 @@ fun DownloadOptionsSheet(
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         row.forEach { option ->
                             val chosen = option.label == selectedLabel
-                            QualityCard(option, chosen, sizeText(option), compactRed, Modifier.weight(1f), { selectedLabel = option.label }, { sourceDialog = option })
+                            val displayedSize = sizeText(option)
+                            QualityCard(
+                                option, chosen, displayedSize, compactRed, Modifier.weight(1f),
+                                { selectedLabel = option.label }, { sourceDialog = option },
+                                unavailable = displayedSize == "Size unavailable",
+                            )
                         }
                         repeat(4 - row.size) { Spacer(Modifier.weight(1f)) }
                     }
                 }
             }
-            Row(Modifier.fillMaxWidth().height(52.dp), horizontalArrangement = Arrangement.spacedBy(0.dp)) {
+            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), verticalAlignment = Alignment.Top) {
                 Detail(Icons.Default.AccessTime, "Duration", metaRuntimeText ?: "—", Modifier.weight(1f))
-                Detail(Icons.Default.Language, "Languages", languages.joinToString(", ").let { it.take(24) + if (it.length > 24) "…" else "" }, Modifier.weight(1f))
+                Box(Modifier.width(1.dp).fillMaxHeight().background(Color(0xFF232328)))
+                Detail(Icons.Default.Language, "Languages", languages.joinToString(", "), Modifier.weight(1f))
+                Box(Modifier.width(1.dp).fillMaxHeight().background(Color(0xFF232328)))
                 Detail(Icons.Default.Subtitles, "Subtitles", detectedSubtitleLanguages.joinToString(", ").ifBlank { "None" }, Modifier.weight(1f))
             }
-        }
-        Column(
+                }
+            }
+            Column(
             Modifier.fillMaxWidth().onSizeChanged { bottomBarHeightPx = it.height }
                 .background(Color(0xFF0D0D10)).padding(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(selectedOption?.let(::sizeText) ?: "Size N/A", color = compactRed, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                Text(summarySizeText(selectedOption), color = compactRed, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1)
                 Text(" · ${if (isMovie) "1 movie selected" else "$selectedCount episodes selected"}", color = Color(0xFF8A8A90), fontSize = 12.sp, maxLines = 1)
             }
             Button(onClick = { selectedOption?.let(::download) }, modifier = Modifier.fillMaxWidth().height(52.dp).background(Brush.horizontalGradient(listOf(compactRed, Color(0xFFB3125E))), RoundedCornerShape(26.dp)), shape = RoundedCornerShape(26.dp), colors = ButtonDefaults.buttonColors(containerColor = Color.Transparent)) {
@@ -312,6 +402,7 @@ fun DownloadOptionsSheet(
             }
         }
         }
+    }
         val dialogOption = sourceDialog
     if (dialogOption != null) {
         AlertDialog(
@@ -353,15 +444,31 @@ private fun SectionTitle(icon: androidx.compose.ui.graphics.vector.ImageVector, 
 
 @Composable
 private fun Detail(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, value: String, modifier: Modifier = Modifier) {
-    Column(modifier.padding(horizontal = 6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+    Column(
+        modifier.padding(horizontal = 6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(1.dp),
+    ) {
         Icon(icon, null, tint = Color(0xFF8E8EA8), modifier = Modifier.size(16.dp))
-        Text(label, color = Color(0xFF9A9AA0), fontSize = 10.sp, maxLines = 1)
-        Text(value, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+        Text(label.uppercase(), color = Color(0xFF9A9AA0), fontSize = 10.sp, maxLines = 1, softWrap = false)
+        Text(
+            value, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold,
+            maxLines = 2, softWrap = true, overflow = TextOverflow.Clip,
+        )
     }
 }
 
 @Composable
-private fun QualityCard(option: QualityOption, selected: Boolean, size: String, red: Color, modifier: Modifier, onClick: () -> Unit, onLongClick: () -> Unit) {
+private fun QualityCard(
+    option: QualityOption,
+    selected: Boolean,
+    size: String,
+    red: Color,
+    modifier: Modifier,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+    unavailable: Boolean = false,
+) {
     Column(
         modifier.height(84.dp).clip(RoundedCornerShape(12.dp))
             .background(if (selected) Color(0xFF1A1214) else Color(0xFF101013))
@@ -374,6 +481,13 @@ private fun QualityCard(option: QualityOption, selected: Boolean, size: String, 
             if (selected) Box(Modifier.size(16.dp).clip(CircleShape).background(red), contentAlignment = Alignment.Center) { Text("✓", color = Color.White, fontSize = 10.sp) }
             else Box(Modifier.size(14.dp).clip(CircleShape).border(1.5.dp, Color(0xFF3A3A40), CircleShape))
         }
-        Text(size, color = Color(0xFFC8C8CC), fontSize = 11.sp, maxLines = 1, softWrap = false)
+        Text(
+            size,
+            color = if (unavailable) Color(0xFF6E6E76) else Color(0xFFC8C8CC),
+            fontSize = 11.sp,
+            fontStyle = if (unavailable) FontStyle.Italic else FontStyle.Normal,
+            maxLines = if (unavailable) 2 else 1,
+            softWrap = unavailable,
+        )
     }
 }
