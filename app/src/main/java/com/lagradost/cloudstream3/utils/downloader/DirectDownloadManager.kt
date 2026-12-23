@@ -808,13 +808,20 @@ object DirectDownloadManager {
                     val existingBytes = tempFile.length()
                     connection = (URL(link.url).openConnection() as HttpURLConnection).apply {
                         connectTimeout = 15_000
-                        readTimeout = 300_000
+                        readTimeout = 15_000
                         instanceFollowRedirects = true
                         requestHeaders(link).forEach { (key, value) -> setRequestProperty(key, value) }
                         if (existingBytes > 0L) setRequestProperty("Range", "bytes=$existingBytes-")
                     }
                     activeConnections.computeIfAbsent(downloadId) { ConcurrentHashMap.newKeySet() }.add(connection)
                     val responseCode = connection.responseCode
+                    if (existingBytes > 0L && responseCode == HttpURLConnection.HTTP_PARTIAL) {
+                        val rangeStart = connection.getHeaderField("Content-Range")
+                            ?.substringAfter("bytes ")?.substringBefore('-')?.toLongOrNull()
+                        if (rangeStart != existingBytes) {
+                            throw IOException("Range resume mismatch: requested=$existingBytes returned=$rangeStart")
+                        }
+                    }
                     Log.e("DL_404", "═════════════════════════════")
                     Log.e("DL_404", "Attempting to download:")
                     Log.e("DL_404", "  URL: ${link.url.take(300)}")
@@ -957,6 +964,8 @@ object DirectDownloadManager {
                     var downloadedBytes = startingBytes
                     var lastUpdate = System.currentTimeMillis()
                     val startTime = lastUpdate
+                    val speedMeter = SpeedMeter()
+                    speedMeter.add(SpeedSample(startTime, downloadedBytes))
                     connection.inputStream.use { input ->
                         BufferedOutputStream(FileOutputStream(tempFile, append), 256 * 1024).use { output ->
                             val buffer = ByteArray(256 * 1024)
@@ -967,15 +976,13 @@ object DirectDownloadManager {
                                 downloadedBytes += count
                                 val now = System.currentTimeMillis()
                                 if (now - lastUpdate >= 500L) {
-                                    val elapsed = (now - startTime).coerceAtLeast(1L) / 1000.0
-                                    val progress = if (totalBytes > 0L) (downloadedBytes * 100L / totalBytes).toInt().coerceIn(0, 100) else 0
-                                    val speedBps = (downloadedBytes - startingBytes) / elapsed
+                                    val speedBps = speedMeter.add(SpeedSample(now, downloadedBytes))
                                     updateItem(downloadId) {
                                         it.copy(
-                                            progress = progress,
+                                            progress = ProgressMath.percent(downloadedBytes, totalBytes),
                                             downloadedBytes = downloadedBytes,
                                             speed = formatSpeed(speedBps),
-                                            eta = calculateEta(downloadedBytes, totalBytes, speedBps),
+                                            eta = ProgressMath.etaSeconds(downloadedBytes, totalBytes, speedBps)?.let { seconds -> ProgressMath.formatEta(seconds) }.orEmpty(),
                                         )
                                     }
                                     updateDownloadNotification(downloadId)
@@ -999,10 +1006,12 @@ object DirectDownloadManager {
                     showCompletedNotification(downloadId)
                     return true
                 } catch (error: SocketTimeoutException) {
+                    Log.e("DownloadStop", "id=$downloadId reason=network stall=15s attempt=${attempt + 1}", error)
                     attempt++
                     if (attempt >= MAX_RETRIES) throw IOException("Download timed out after $MAX_RETRIES attempts.", error)
                     delay(2_000L * attempt)
                 } catch (error: IOException) {
+                    Log.e("DownloadStop", "id=$downloadId reason=network error=${error.message}")
                     // V90: an expired or refused link is not retried on the same
                     // URL five times over — only a fresh link can fix it, so it
                     // goes back to startDownload at once
@@ -2387,7 +2396,11 @@ throw IOException("Download failed after $MAX_RETRIES attempts.")
 
     private fun updateItem(id: String, update: (DirectDownloadItem) -> DirectDownloadItem) {
         _activeDownloads.value = _activeDownloads.value.toMutableMap().apply {
-            get(id)?.let { put(id, update(it)) }
+            get(id)?.let { current ->
+                val next = update(current)
+                put(id, next)
+                DownloadTrace.record(next, current)
+            }
         }
         persistDownloads()
     }
@@ -2455,7 +2468,7 @@ throw IOException("Download failed after $MAX_RETRIES attempts.")
             })
             setProgressBar(R.id.notif_progress, 100, item.progress, item.totalBytes <= 0L)
             setTextViewText(R.id.notif_progress_text, "${formatFileSize(item.downloadedBytes)} / ${formatFileSize(item.totalBytes)} (${item.progress}%)")
-            setTextViewText(R.id.notif_eta, item.eta.ifBlank { "Calculating..." })
+            setTextViewText(R.id.notif_eta, item.eta.ifBlank { if (item.totalBytes > 0L) "ETA unavailable" else "Calculating..." })
         }
 
     private fun actionPendingIntent(context: Context, item: DirectDownloadItem, action: String): PendingIntent =

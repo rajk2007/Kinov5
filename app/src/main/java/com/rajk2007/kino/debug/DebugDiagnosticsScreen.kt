@@ -16,6 +16,7 @@ import com.lagradost.cloudstream3.CloudStreamApp
 import com.lagradost.cloudstream3.ui.result.LanguageUnionTrace
 import com.lagradost.cloudstream3.ui.result.ProviderLanguageAudit
 import com.lagradost.cloudstream3.ui.player.PlayerTrace
+import com.lagradost.cloudstream3.utils.downloader.DownloadTrace
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -463,6 +464,9 @@ private fun buildDiagnosticDump(
     appendLine()
     appendLine("=== PLAYER TRACE (last playback) ===")
     appendLine(PlayerTrace.snapshot())
+    appendLine()
+    appendLine("=== DOWNLOAD TRACE (last 10 downloads) ===")
+    appendLine(DownloadTrace.snapshot())
     appendLine()
     appendLine("=== LOGCAT (filtered; current process only) ===")
     appendLine(logcatText)

@@ -118,9 +118,10 @@ class DownloadFileGenerator(
             return Uri.fromFile(existingFile)
         }
 
-        val existingFileUri = meta.uri.takeIf { it.scheme == "file" }
+        val existingFileUri = meta.uri.takeIf { it.scheme == "file" || it.scheme == "content" }
         return existingFileUri?.takeIf { uri ->
-            uri.path?.let { java.io.File(it) }?.let { it.isFile && it.length() > 0L } == true
+            if (uri.scheme == "content") true
+            else uri.path?.let { java.io.File(it) }?.let { it.isFile && it.length() > 0L } == true
         }
     }
 

@@ -1,6 +1,7 @@
 package com.lagradost.cloudstream3.utils.downloader
 
 import android.util.Log
+import java.util.ArrayDeque
 
 /**
  * Single source of truth for download log tags.
@@ -44,4 +45,16 @@ object DownloadLog {
     /** For stack traces on best-effort failures — kept off the hot path. */
     fun audio(throwable: Throwable) =
         Log.w(HLS_AUDIO, "${throwable.javaClass.simpleName}: ${throwable.message}", throwable)
+}
+
+/** Bounded, plain-text evidence for the last ten download state/byte updates. */
+object DownloadTrace {
+    private val lines = ArrayDeque<String>()
+    @Synchronized fun record(item: DirectDownloadItem, previous: DirectDownloadItem?) {
+        val transition = if (previous == null) "created" else "${previous.status}->${item.status}"
+        val line = "id=${item.id} title=${item.title.take(60)} total=${item.totalBytes} bytes=${item.downloadedBytes} state=$transition speed=${item.speed} eta=${item.eta} reason=${item.error ?: "-"}"
+        lines.addLast(line)
+        while (lines.size > 10) lines.removeFirst()
+    }
+    @Synchronized fun snapshot(): String = if (lines.isEmpty()) "(none)" else lines.joinToString("\n")
 }
