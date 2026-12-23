@@ -319,10 +319,17 @@ class GeneratorPlayer : FullScreenPlayer() {
         } catch (cacheError: Exception) {
             Log.e("KinoMerge", "track cache record failed: ${cacheError.message}")
         }
-        // Only set the preferred language if it is available.
-        // Otherwise, it may give some users audio track init failed!
-        if (tracks.allAudioTracks.any { it.language == preferredAudioTrackLanguage }) {
-            player.setPreferredAudioTrack(preferredAudioTrackLanguage)
+        // Match the sheet choice against both ISO metadata and human labels.
+        // This also works for downloaded containers whose track language is not
+        // identical to the language stored in the selected link.
+        val chosenAudioLanguage = (currentSelectedLink?.second as? ExtractorUri)?.selectedAudioLanguage
+            ?: preferredAudioTrackLanguage
+        val chosenTrack = findPreferredAudioTrack(chosenAudioLanguage, tracks.allAudioTracks)
+        if (chosenTrack != null) {
+            player.setPreferredAudioTrack(chosenTrack.language, chosenTrack.id, chosenTrack.formatIndex)
+            Log.i("AudioTrack", "chosen=$chosenAudioLanguage matched=${chosenTrack.label ?: chosenTrack.language} applied")
+        } else if (chosenAudioLanguage != null && !chosenAudioLanguage.equals("Original", true)) {
+            Log.i("AudioTrack", "chosen=$chosenAudioLanguage matched=none no-match-default")
         } else if (preferredAudioTrackLanguage == null) {
             // V68: the user has not chosen a track yet — start multi-audio
             // streams on the preferred language (default Hindi) when its
@@ -410,7 +417,9 @@ class GeneratorPlayer : FullScreenPlayer() {
     private fun resolvePendingSubtitleToggle() {
         if (!subtitleToggleQueue.hasQueuedIntent || !subtitleTracksReady()) return
         if ((player as? CS3IPlayer)?.isPlaybackReady != true) return
-        val sheet = selectSourceDialog as? KinoTrackSheetDialog ?: return
+        // Track discovery and local-file playback can outlive the source sheet.
+        // Apply the queued intent regardless; refresh the sheet only when present.
+        val sheet = selectSourceDialog as? KinoTrackSheetDialog
         val desired = pendingSubtitleToggle ?: true
         val decision = subtitleToggleQueue.tracksReady(hasTracks = true) ?: return
         if (decision.action != SubtitleToggleAction.APPLY) return
@@ -418,9 +427,9 @@ class GeneratorPlayer : FullScreenPlayer() {
         subtitleToggleQueue.complete(desired, applied)
         pendingSubtitleToggle = null
         subtitleToggleTimeoutJob?.cancel()
-        sheet.setSubtitleToggleLoading(false)
-        sheet.refreshSubtitleState(subtitleToggleQueue.optimisticEnabled)
-        if (applied && desired) currentSelectedSubtitles?.let(sheet::refreshSubtitleSelection)
+        sheet?.setSubtitleToggleLoading(false)
+        sheet?.refreshSubtitleState(subtitleToggleQueue.optimisticEnabled)
+        if (applied && desired) currentSelectedSubtitles?.let { sheet?.refreshSubtitleSelection(it) }
         val outcome = if (applied) "applied" else "failed"
         Log.i("SubtitleToggle", "$outcome queued enabled=$desired confirmed=${subtitleToggleQueue.confirmedEnabled}")
         PlayerTrace.record("subtitle toggle $outcome queued enabled=$desired confirmed=${subtitleToggleQueue.confirmedEnabled}")

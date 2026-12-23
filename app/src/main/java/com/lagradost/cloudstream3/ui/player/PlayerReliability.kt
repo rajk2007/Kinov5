@@ -1,5 +1,6 @@
 package com.lagradost.cloudstream3.ui.player
 
+import com.lagradost.cloudstream3.utils.SubtitleHelper
 import java.text.SimpleDateFormat
 import java.util.ArrayDeque
 import java.util.Date
@@ -161,6 +162,22 @@ class SubtitleToggleApplyQueue(initialEnabled: Boolean = false) {
 
     private fun decision(action: SubtitleToggleAction, desired: Boolean) =
         SubtitleToggleDecision(action, desired, optimisticEnabled)
+}
+
+/** Match the sheet's chosen language against embedded/stream audio metadata. */
+fun findPreferredAudioTrack(chosen: String?, tracks: List<AudioTrack>): AudioTrack? {
+    val wanted = chosen?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    if (wanted.equals("Original", true)) return null
+    val wantedName = SubtitleHelper.fromTagToEnglishLanguageName(wanted) ?: wanted
+    val wantedIso = SubtitleHelper.fromLanguageToTagIETF(wantedName)?.lowercase()
+    fun matches(value: String?): Boolean {
+        val normalized = value?.trim()?.lowercase()?.replace('_', '-') ?: return false
+        if (normalized.isBlank()) return false
+        return normalized == wantedName.lowercase() || normalized == wanted.lowercase() ||
+            normalized == wantedIso || (wantedIso != null && normalized.startsWith("$wantedIso-")) ||
+            normalized.contains(wantedName.lowercase())
+    }
+    return tracks.firstOrNull { matches(it.language) || matches(it.label) }
 }
 
 /** Last 50 timestamped player events for diagnostic export; never contains media URLs. */

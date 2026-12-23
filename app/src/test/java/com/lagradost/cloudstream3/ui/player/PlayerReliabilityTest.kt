@@ -74,4 +74,19 @@ class PlayerReliabilityTest {
         assertFalse(queue.optimisticEnabled)
         assertFalse(queue.confirmedEnabled)
     }
+
+    @Test
+    fun preferredAudioMatchesHumanLanguageAndIsoVariants() {
+        val hindi = AudioTrack("h", "Hindi", "hi-in", null, 2, 0)
+        val tamil = AudioTrack("t", "Tamil", "ta", null, 2, 1)
+        assertEquals(hindi, findPreferredAudioTrack("Hindi", listOf(hindi, tamil)))
+        assertEquals(tamil, findPreferredAudioTrack("ta", listOf(hindi, tamil)))
+    }
+
+    @Test
+    fun originalAndMissingAudioDoNotOverridePlayerDefault() {
+        val tracks = listOf(AudioTrack("h", "Hindi", "hi", null, 2, 0))
+        assertEquals(null, findPreferredAudioTrack("Original", tracks))
+        assertEquals(null, findPreferredAudioTrack("Japanese", tracks))
+    }
 }

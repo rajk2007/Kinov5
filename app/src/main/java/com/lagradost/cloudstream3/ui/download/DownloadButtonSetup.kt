@@ -12,8 +12,6 @@ import com.lagradost.cloudstream3.mvvm.logError
 import com.lagradost.cloudstream3.ui.player.DownloadFileGenerator
 import com.lagradost.cloudstream3.ui.player.ExtractorUri
 import com.lagradost.cloudstream3.ui.player.GeneratorPlayer
-import com.lagradost.cloudstream3.ui.player.BasicLink
-import com.lagradost.cloudstream3.ui.player.LinkGenerator
 import com.lagradost.cloudstream3.utils.AppContextUtils.getNameFull
 import com.lagradost.cloudstream3.utils.AppContextUtils.setDefaultFocus
 import com.lagradost.cloudstream3.utils.DOWNLOAD_EPISODE_CACHE
@@ -126,14 +124,19 @@ object DownloadButtonSetup {
                     }
                     val directFile = directDownload?.filePath?.let { java.io.File(it) }
                     if (directFile?.isFile == true && directFile.length() > 0L) {
-                        val linkGenerator = LinkGenerator(
-                            listOf(BasicLink(Uri.fromFile(directFile).toString(), click.data.name)),
-                            extract = false,
+                        // Use the same local generator as Library playback so adjacent
+                        // downloaded subtitles and the selected audio preference survive
+                        // the play-after-download shortcut.
+                        val local = ExtractorUri(
+                            uri = Uri.fromFile(directFile),
                             id = click.data.id,
+                            name = click.data.name ?: act.getString(R.string.downloaded_file),
+                            filePath = directFile.absolutePath,
+                            selectedAudioLanguage = directDownload?.language,
                         )
                         act.navigate(
                             R.id.global_to_navigation_player,
-                            GeneratorPlayer.newInstance(linkGenerator, 0)
+                            GeneratorPlayer.newInstance(DownloadFileGenerator(listOf(local)), 0)
                         )
                         return@let
                     }

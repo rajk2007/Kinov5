@@ -29,8 +29,11 @@ data class ExtractorUri(
 
     /** V38: exact local file to open, set when the user tapped a specific
      * downloaded quality. Prevents the wrong-quality mixup when several
-     * qualities of one title exist. */
+     * qualities of the same title exist. */
     val filePath: String? = null,
+
+    /** Language selected in the download sheet; used only as a playback preference. */
+    val selectedAudioLanguage: String? = null,
 )
 
 /**
