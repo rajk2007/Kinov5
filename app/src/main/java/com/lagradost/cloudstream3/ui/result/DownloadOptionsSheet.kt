@@ -133,6 +133,17 @@ fun normalizeLanguageName(raw: String?, fallback: String = "Audio"): String {
 fun ExtractorLink.effectiveQuality(): Int = if (quality != Qualities.Unknown.value && quality != 0) quality else (parseKdesaQuality(name) ?: parseQualityFromLinkName(name))?.let(::getQualityFromName) ?: Qualities.Unknown.value
 fun ExtractorLink.languageKey(originalLanguage: String? = null): String = kdesaLanguageLabel(name)?.let { if (it == "Original") originalLanguage ?: "Original" else it } ?: parseLanguageFromLinkName(name)?.let { normalizeLanguageName(it) } ?: originalLanguage?.takeIf { it.isNotBlank() } ?: "Original"
 
+/** Compact, single-line language value used by the three-column details row. */
+fun formatLanguageSummary(languages: List<String>): String {
+    val ordered = languages.map(String::trim).filter(String::isNotEmpty)
+    return when (ordered.size) {
+        0 -> "—"
+        1 -> ordered[0]
+        2 -> "${ordered[0]}, ${ordered[1]}"
+        else -> "${ordered[0]}, ${ordered[1]} +${ordered.size - 2}"
+    }
+}
+
 /** Canonical rendition bucket. Width-aware labels are deliberately collapsed into one tier. */
 fun canonicalQualityTier(name: String): String {
     val lower = name.lowercase()
@@ -342,16 +353,21 @@ fun DownloadOptionsSheet(
                     Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         languages.forEach { lang ->
                             val chosen = lang == selectedLanguage
-                            Box(
+                            Row(
                                 Modifier.height(36.dp).clip(RoundedCornerShape(18.dp))
                                     .background(if (chosen) compactRed.copy(alpha = .08f) else Color.Transparent)
                                     .border(if (chosen) 1.5.dp else 1.dp, if (chosen) compactRed else Color(0xFF2A2A2E), RoundedCornerShape(18.dp))
                                     .combinedClickable(onClick = { selectedLanguage = lang })
-                                    .padding(horizontal = 14.dp),
-                                contentAlignment = Alignment.Center,
+                                    .padding(start = 14.dp, end = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Text(lang, color = Color.White, fontSize = 13.sp, fontWeight = if (chosen) FontWeight.Medium else FontWeight.Normal)
-                                if (chosen) Box(Modifier.align(Alignment.TopEnd).offset(x = 4.dp, y = (-4).dp).size(18.dp).clip(CircleShape).background(compactRed), contentAlignment = Alignment.Center) { Text("✓", color = Color.White, fontSize = 11.sp) }
+                                if (chosen) {
+                                    Spacer(Modifier.width(8.dp))
+                                    Box(Modifier.size(18.dp).clip(CircleShape).background(compactRed), contentAlignment = Alignment.Center) {
+                                        Text("✓", color = Color.White, fontSize = 11.sp)
+                                    }
+                                }
                             }
                         }
                     }
@@ -382,7 +398,7 @@ fun DownloadOptionsSheet(
             Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), verticalAlignment = Alignment.Top) {
                 Detail(Icons.Default.AccessTime, "Duration", metaRuntimeText ?: "—", Modifier.weight(1f))
                 Box(Modifier.width(1.dp).fillMaxHeight().background(Color(0xFF232328)))
-                Detail(Icons.Default.Language, "Languages", languages.joinToString(", "), Modifier.weight(1f))
+                Detail(Icons.Default.Language, "Languages", formatLanguageSummary(languages), Modifier.weight(1f))
                 Box(Modifier.width(1.dp).fillMaxHeight().background(Color(0xFF232328)))
                 Detail(Icons.Default.Subtitles, "Subtitles", detectedSubtitleLanguages.joinToString(", ").ifBlank { "None" }, Modifier.weight(1f))
             }
@@ -453,7 +469,7 @@ private fun Detail(icon: androidx.compose.ui.graphics.vector.ImageVector, label:
         Text(label.uppercase(), color = Color(0xFF9A9AA0), fontSize = 10.sp, maxLines = 1, softWrap = false)
         Text(
             value, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold,
-            maxLines = 2, softWrap = true, overflow = TextOverflow.Clip,
+            maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis,
         )
     }
 }
@@ -478,7 +494,7 @@ private fun QualityCard(
     ) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.Top) {
             Text(option.label, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
-            if (selected) Box(Modifier.size(16.dp).clip(CircleShape).background(red), contentAlignment = Alignment.Center) { Text("✓", color = Color.White, fontSize = 10.sp) }
+            if (selected) Box(Modifier.size(18.dp).clip(CircleShape).background(red), contentAlignment = Alignment.Center) { Text("✓", color = Color.White, fontSize = 11.sp) }
             else Box(Modifier.size(14.dp).clip(CircleShape).border(1.5.dp, Color(0xFF3A3A40), CircleShape))
         }
         Text(

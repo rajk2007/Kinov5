@@ -445,6 +445,10 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
             Toast.makeText(activityContext, "Media details are still loading", Toast.LENGTH_SHORT).show()
             return
         }
+        android.util.Log.i(
+            "SheetOpen",
+            "result=${loadedResponse.name} candidates=${cachedLinks.size} union=${cachedLinks.map { it.languageKey(tmdbOriginalLanguage.value) }} source=${if (cachedLinks.isEmpty()) "fresh" else "cache"}",
+        )
         // V78: the external original-language lookup is gone; "Original" stays as-is.
         val linksState = androidx.compose.runtime.mutableStateOf(cachedLinks.distinctBy { it.url })
         composeView.setContent {
@@ -599,11 +603,8 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
                         subtitleCallback = { },
                         callback = { link ->
                             if (seenUrls.add(link.url)) resolved += link
-                            val progressive = filterDownloadLinks(resolved)
-                            progressive.forEach { candidate -> accumulated.putIfAbsent(candidate.url, candidate) }
-                            lifecycleScope.launch(Dispatchers.Main) {
-                                if (isAdded && dialog.isShowing) linksState.value = accumulated.values.toList()
-                            }
+                            // Do not publish progressive results. A sheet must render either the
+                            // complete cached set or the complete fresh union, never a half-loaded set.
                         },
                     )
                     filterDownloadLinks(resolved).also { filtered ->
@@ -617,6 +618,10 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
                         linksState.value.forEach { current -> merged[current.url] = current }
                         links.forEach { current -> merged.putIfAbsent(current.url, current) }
                         linksState.value = merged.values.toList()
+                        android.util.Log.i(
+                            "SheetOpen",
+                            "result=${loadedResponse.name} candidates=${linksState.value.size} union=${linksState.value.map { it.languageKey(tmdbOriginalLanguage.value) }} source=fresh",
+                        )
                     }
                 }
             } catch (error: Exception) {

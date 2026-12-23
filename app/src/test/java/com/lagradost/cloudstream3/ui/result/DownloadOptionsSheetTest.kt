@@ -1,6 +1,7 @@
 package com.lagradost.cloudstream3.ui.result
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Test
 
 class DownloadOptionsSheetTest {
@@ -48,5 +49,20 @@ class DownloadOptionsSheetTest {
         )
         val enriched = ProviderPageLanguageAudit.enrichCandidates(listOf(candidate), page).single()
         assertEquals(fiveLanguages, languagesForCandidate(enriched).sorted())
+    }
+
+    @Test
+    fun languageSummaryUsesFirstTwoAndMoreWithoutDanglingPunctuation() {
+        assertEquals("—", formatLanguageSummary(emptyList()))
+        assertEquals("Hindi", formatLanguageSummary(listOf("Hindi")))
+        assertEquals("Tamil, Hindi", formatLanguageSummary(listOf("Tamil", "Hindi")))
+        assertEquals("Tamil, Hindi +1", formatLanguageSummary(listOf("Tamil", "Hindi", "Telugu")))
+        assertEquals("Tamil, Hindi +3", formatLanguageSummary(listOf("Tamil", "Hindi", "Telugu", "Kannada", "Malayalam")))
+        assertEquals("Hindi, Original", formatLanguageSummary(listOf("Hindi", "Original")))
+        listOf(emptyList(), listOf("Hindi"), listOf("Tamil", "Hindi", "Telugu")).forEach {
+            val value = formatLanguageSummary(it)
+            assertFalse(value.endsWith(","))
+            assertFalse(value.endsWith("."))
+        }
     }
 }
